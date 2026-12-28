@@ -285,6 +285,8 @@ func TestPasswordsOfThisComputer(t *testing.T) {
 	if err := os.WriteFile(file, []byte("127.0.0.1:*:*:*:of this computer\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The driver prefers PGPASSWORD to the file, also when it comes from the developer's shell.
+	t.Setenv("PGPASSWORD", "")
 	for _, source := range []struct{ name, value string }{{"PGPASSFILE", file}, {"PGPASSWORD", "of this computer"}} {
 		t.Run(source.name, func(t *testing.T) {
 			t.Setenv(source.name, source.value)
