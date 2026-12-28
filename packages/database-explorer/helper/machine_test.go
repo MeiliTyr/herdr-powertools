@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +18,7 @@ import (
 
 // This test binary, linked as "ssh" on PATH, stands in for the ssh client.
 func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) == "ssh" {
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "ssh" {
 		os.Exit(standInSSH())
 	}
 	os.Exit(m.Run())
@@ -89,7 +91,12 @@ func useStandInSSH(t *testing.T) string {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.Symlink(self, filepath.Join(dir, "ssh")); err != nil {
+	name, link := "ssh", os.Symlink
+	if runtime.GOOS == "windows" {
+		// A symbolic link needs a privilege there.
+		name, link = "ssh.exe", os.Link
+	}
+	if err := link(self, filepath.Join(dir, name)); err != nil {
 		t.Fatal(err)
 	}
 	args := filepath.Join(dir, "args")
@@ -139,20 +146,12 @@ func TestOtherMachine(t *testing.T) {
 	}
 }
 
-func sshEnds(t *testing.T, conn *tunnel) {
-	select {
-	case <-conn.ended:
-	case <-time.After(time.Second):
-		t.Fatal("ssh is still running")
-	}
-}
-
 // ssh keeps waiting for input after the server has closed the connection.
 func TestOtherMachineCloses(t *testing.T) {
 	useStandInSSH(t)
 	server, _ := listen(t, func(net.Conn) {})
 	t.Setenv("SSH_TEST_SERVER", server)
-	conn, err := dialMachine(context.Background(), "server-1", 1)
+	conn, err := dialMachine("server-1", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,28 +159,38 @@ func TestOtherMachineCloses(t *testing.T) {
 	if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("got %v", err)
 	}
-	sshEnds(t, conn)
+	select {
+	case <-conn.ended:
+	case <-time.After(time.Second):
+		t.Fatal("ssh is still running")
+	}
 }
 
-// The server is still busy with the statement and keeps the connection open.
-func TestCancelEndsSSH(t *testing.T) {
+// The server takes the connection and never answers, and ssh waits for it.
+func TestCancelDuringLogin(t *testing.T) {
 	useStandInSSH(t)
-	done := make(chan struct{})
-	defer close(done)
-	server, _ := listen(t, func(conn net.Conn) {
-		conn.Write([]byte("x"))
-		<-done
-	})
-	t.Setenv("SSH_TEST_SERVER", server)
-	ctx, cancel := context.WithCancel(context.Background())
-	conn, err := dialMachine(ctx, "server-1", 1)
-	if err != nil {
-		t.Fatal(err)
+	for engine := range refusals {
+		reached, gone := make(chan struct{}), make(chan struct{})
+		server, port := listen(t, func(conn net.Conn) {
+			close(reached)
+			io.Copy(io.Discard, conn)
+			close(gone)
+		})
+		t.Setenv("SSH_TEST_SERVER", server)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			<-reached
+			cancel()
+		}()
+		start := time.Now()
+		_, err := answer(ctx, Request{Action: "machine:tables", Conn: Connection{Engine: engine, Database: "books", User: "alice", Port: port, Machine: "server-1"}})
+		if took := time.Since(start); !errors.Is(err, context.Canceled) || took > 4*time.Second {
+			t.Errorf("%s: %v after %v", engine, err, took)
+		}
+		select {
+		case <-gone:
+		case <-time.After(time.Second):
+			t.Errorf("%s: ssh is still running", engine)
+		}
 	}
-	if _, err := conn.Read(make([]byte, 1)); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	conn.Close()
-	sshEnds(t, conn)
 }

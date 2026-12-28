@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/lib/pq"
+	_ "github.com/lib/pq"
 	"github.com/zalando/go-keyring"
 	_ "modernc.org/sqlite"
 )
@@ -77,12 +77,7 @@ func (c Connection) open(write bool) (*sql.DB, error) {
 		if c.Machine != "" {
 			// It covers the ssh login too, which gives up first and says why.
 			u.RawQuery = "sslmode=disable&connect_timeout=10"
-			driver, err := pq.NewConnector(u.String())
-			if err != nil {
-				return nil, err
-			}
-			driver.Dialer(c)
-			return sql.OpenDB(driver), nil
+			return sql.OpenDB(postgres{c, u.String()}), nil
 		}
 		return sql.Open("postgres", u.String())
 	case "mysql", "mariadb":
@@ -189,6 +184,7 @@ func answer(ctx context.Context, q Request) (Result, error) {
 	if q.Action == "save" || q.Action == "forget" {
 		return secret(q)
 	}
+	defer endTunnels()
 	return execute(ctx, q)
 }
 

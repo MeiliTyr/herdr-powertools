@@ -4,13 +4,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // A connection to a port on another machine's own 127.0.0.1, through the ssh of the
@@ -18,7 +22,6 @@ import (
 // The driver has one end of a net.Pipe: unlike an os.Pipe it has deadlines on Windows too.
 type tunnel struct {
 	net.Conn
-	ctx     context.Context
 	ssh     *os.Process
 	reader  *bufio.Reader
 	machine string
@@ -26,13 +29,36 @@ type tunnel struct {
 	ended   chan struct{}
 }
 
-func dialMachine(ctx context.Context, machine string, port int) (*tunnel, error) {
+// Every tunnel of the request that this process answers.
+var tunnels struct {
+	sync.Mutex
+	opened []*tunnel
+}
+
+// No ssh may outlive the request. It ends by itself once the server closes the connection, but
+// a server that hangs, or goes on with a cancelled statement, does not close it.
+func endTunnels() {
+	tunnels.Lock()
+	defer tunnels.Unlock()
+	limit, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	for _, t := range tunnels.opened {
+		select {
+		case <-t.ended:
+		case <-limit.Done():
+			t.ssh.Kill()
+		}
+	}
+	tunnels.opened = nil
+}
+
+func dialMachine(machine string, port int) (*tunnel, error) {
 	// An open master connection is reused, but this one never becomes the master: other
 	// sessions would then end with it.
 	cmd := exec.Command("ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ConnectTimeout=8",
 		"-W", fmt.Sprintf("127.0.0.1:%d", port), "--", machine)
 	near, far := net.Pipe()
-	t := &tunnel{Conn: near, ctx: ctx, reader: bufio.NewReader(near), machine: machine, ended: make(chan struct{})}
+	t := &tunnel{Conn: near, reader: bufio.NewReader(near), machine: machine, ended: make(chan struct{})}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -47,6 +73,9 @@ func dialMachine(ctx context.Context, machine string, port int) (*tunnel, error)
 		return nil, err
 	}
 	t.ssh = cmd.Process
+	tunnels.Lock()
+	tunnels.opened = append(tunnels.opened, t)
+	tunnels.Unlock()
 	go func() {
 		io.Copy(in, far)
 		in.Close()
@@ -89,27 +118,50 @@ func (t *tunnel) Write(p []byte) (int, error) {
 	return n, t.reason(err)
 }
 
-func (t *tunnel) Close() error {
-	// A server can go on with a cancelled statement, and ssh would stay until its end.
-	if t.ctx.Err() != nil {
-		t.ssh.Kill()
+type dialer func() (net.Conn, error)
+
+func (d dialer) Dial(_, _ string) (net.Conn, error)                         { return d() }
+func (d dialer) DialTimeout(_, _ string, _ time.Duration) (net.Conn, error) { return d() }
+
+// PostgreSQL on another machine. Its driver looks at the context only while it dials, so a
+// login to a server that hangs would go on after Cancel.
+type postgres struct {
+	Connection
+	dsn string
+}
+
+func (p postgres) Driver() driver.Driver { return &pq.Driver{} }
+
+func (p postgres) Connect(ctx context.Context) (driver.Conn, error) {
+	connector, err := pq.NewConnector(p.dsn)
+	if err != nil {
+		return nil, err
 	}
-	return t.Conn.Close()
-}
-
-// PostgreSQL's driver dials through this, also to cancel a running statement.
-func (c Connection) Dial(_, _ string) (net.Conn, error) {
-	return dialMachine(context.Background(), c.Machine, c.Port)
-}
-
-func (c Connection) DialTimeout(network, address string, _ time.Duration) (net.Conn, error) {
-	return c.Dial(network, address)
+	login, stop := ctx, func() bool { return true }
+	connector.Dialer(dialer(func() (net.Conn, error) {
+		t, err := dialMachine(p.Machine, p.Port)
+		if err != nil {
+			return nil, err
+		}
+		stop = context.AfterFunc(login, func() { t.Close() })
+		return t, nil
+	}))
+	conn, err := connector.Connect(ctx)
+	if !stop() {
+		if err == nil {
+			conn.Close()
+		}
+		return nil, ctx.Err()
+	}
+	// The driver dials again to cancel a statement, when the request is already cancelled.
+	login = context.Background()
+	return conn, err
 }
 
 // MySQL's driver hides why a connection ended behind "bad connection". Its server speaks
 // first, so a failure of ssh shows here, before the driver takes over.
 func (c Connection) dialMySQL(ctx context.Context, _, _ string) (net.Conn, error) {
-	t, err := dialMachine(ctx, c.Machine, c.Port)
+	t, err := dialMachine(c.Machine, c.Port)
 	if err != nil {
 		return nil, err
 	}
