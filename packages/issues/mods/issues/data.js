@@ -1,47 +1,13 @@
-// What GitHub knows about the open issues of the repository the focused pane is in, read
-// with `gh` (its own login) in one GraphQL query per 100 issues, and the ways to group them.
-// The only writes to GitHub are an issue's labels (setPriority, addLabel, removeLabel, and
-// createLabel for a label the repository lacks) and its title and body (editIssue).
+// What the open issues of a repository say, and the ways to group them. hub.js reads and writes
+// them; here is when a write is right: one priority label an issue, none made without a yes
+// (setPriority), and no title or body saved over someone else's (editIssue).
 // Nothing touches the app but `exec`, so it runs under `node`.
 //
 // Any repository works without settings: GitHub's own issue types, "blocked by" relations and
 // sub-issues come first, and labels are read by the spellings repositories commonly use
 // (priorityOf, typeOf, areaOf, isBlockedLabel below).
 
-import { exec } from "herdr";
-
-const TIMEOUT = 30000;
-const HOST = "github.com";
-const PAGES = 5;
-
-// As many of each as GitHub lets an issue have (10 assignees, 100 labels, 50 issues a relation), so
-// that nothing goes missing unsaid: a blocker left out would make a blocked issue look ready.
-// A related issue can be another repository's, so each says which one it is in.
-const QUERY = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
-nameWithOwner
-labels(first:100){nodes{name}}
-issues(first:100,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
-totalCount pageInfo{hasNextPage endCursor}
-nodes{number title url body createdAt updatedAt
-author{login} authorAssociation
-issueType{name}
-comments{totalCount}
-assignees(first:10){nodes{login}}
-labels(first:100){nodes{name color}}
-blockedBy(first:50){nodes{number state title url repository{nameWithOwner}}}
-blocking(first:50){nodes{number state title url repository{nameWithOwner}}}
-parent{number title state url repository{nameWithOwner}}
-subIssuesSummary{total completed}
-closedByPullRequestsReferences(first:10){nodes{number title url state isDraft reviewDecision statusCheckRollup{state} repository{nameWithOwner}}}
-}}}}`;
-
-// The GitHub repository of a git root: `owner/name`, with the host before it when that isn't github.com
-// (`git.example.com/owner/name`, as `gh` writes it), or null (with gh's error) when it is not on GitHub.
-export async function repoOf(root, on) {
-  const view = await exec("gh", ["repo", "view", "--json", "url", "-q", ".url"], { cwd: root, on, timeout: TIMEOUT });
-  const [, host, repo] = /^https?:\/\/([^/]+)\/([^/]+\/[^/]+?)\/?$/.exec(view.stdout.trim()) ?? [];
-  return { repo: view.code === 0 && repo ? (host === HOST ? repo : `${host}/${repo}`) : null, error: view.code === 0 ? null : (view.stderr || view.stdout).trim() };
-}
+import { readIssues, readIssue, writeIssue, labelsOf, listLabels, addLabel, removeLabel, createLabel as makeLabel } from "./hub.js";
 
 // Does gh's error say that its login can't see the repository (any more), or that it has none? Not when
 // GitHub is out of reach or the rate limit is used up: that passes, and says nothing about access.
@@ -54,42 +20,10 @@ export function isDenied(error) {
 // carries, or on an open issue. `go()` is asked before each page after the first: once it says no,
 // nothing more is run and the answer is null.
 export async function fetchIssues(repo, root, on, go = () => true) {
-  const { owner, name, host } = parts(repo);
-  const all = [];
-  let cursor = null, ranked = false, total = 0;
-  for (let page = 0; page < PAGES; page++) {
-    if (page && !go()) return null;
-    // `-f`, never `-F`, which sends a repository called `2048` as a number and is refused.
-    const args = ["api", "graphql", "--hostname", host, "-f", `query=${QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
-    if (cursor) args.push("-f", `cursor=${cursor}`);
-    const r = await exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
-    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
-    const { issues, labels, nameWithOwner } = JSON.parse(r.stdout)?.data?.repository ?? {};
-    if (!issues) throw new Error("GitHub returned no issues");
-    all.push(...issues.nodes.map(n => normalize(n, nameWithOwner)));
-    total = issues.totalCount;
-    ranked ||= Boolean(labels?.nodes.some(l => isPriority(l.name)));
-    if (!issues.pageInfo.hasNextPage) break;
-    cursor = issues.pageInfo.endCursor;
-  }
-  return { issues: all, total, ranked: ranked || all.some(i => i.priority !== null) };
-}
-
-// A repository as repoOf() writes it, for `gh api`: its host, and what its REST addresses start with.
-// The host is always named: without it `gh api` asks its default one, whatever the checkout's is.
-function parts(repo) {
-  const [name, owner, host = HOST] = repo.split("/").reverse();
-  return { owner, name, host, base: `repos/${owner}/${name}` };
-}
-
-// `gh api` on the host of `repo`.
-const api = (repo, args, root, on) => gh(["api", "--hostname", parts(repo).host, ...args], root, on);
-
-// A refused call throws gh's message. GitHub's own answer, with the reason's code, is on stdout: `answer`.
-async function gh(args, root, on) {
-  const r = await exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
-  if (r.code !== 0) throw Object.assign(new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`), { answer: r.stdout });
-  return r.stdout;
+  const read = await readIssues(repo, root, on, go);
+  if (!read) return null;
+  const issues = read.nodes.map(n => normalize(n, read.own));
+  return { issues, total: read.total, ranked: read.labels.some(isPriority) || issues.some(i => i.priority !== null) };
 }
 
 // ---- What labels say, by common conventions ----
@@ -182,39 +116,13 @@ export function priorityLevels(labels) {
   return have.length ? have : [0, 1, 2, 3];
 }
 
-// Every label of a repository: [{ name, color: "#rrggbb", description }].
-export async function listLabels(repo, root, on) {
-  const out = await api(repo, ["--paginate", `${parts(repo).base}/labels?per_page=100`, "--jq", ".[] | {name, color, description}"], root, on);
-  return out.split("\n").filter(Boolean).map(line => JSON.parse(line)).map(l => ({ ...l, color: `#${l.color}` }));
-}
-
 // Colors a new label gets, picked by its name so the same name always gets the same one.
 const NEW_COLORS = ["0e8a16", "1d76db", "5319e7", "b60205", "d93f0b", "fbca04", "006b75", "c5def5", "bfd4f2", "e99695"];
 
 export async function createLabel(repo, { name, color, description = "" }, root, on) {
   color ??= NEW_COLORS[[...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % NEW_COLORS.length];
-  await api(repo, ["-X", "POST", `${parts(repo).base}/labels`, "-f", `name=${name}`, "-f", `color=${color}`, "-f", `description=${description}`], root, on);
-  return { name, color: `#${color}`, description };
+  return makeLabel(repo, { name, color, description }, root, on);
 }
-
-export async function addLabel(repo, number, name, root, on) {
-  await api(repo, ["-X", "POST", `${parts(repo).base}/issues/${number}/labels`, "-f", `labels[]=${name}`], root, on);
-}
-
-// Add a label the panel's list has. GitHub makes a label it doesn't know when one is added to an issue,
-// so it is asked first: the list may be older than a label's removal, and none is made without a yes.
-export async function addListed(repo, number, name, root, on) {
-  try { await api(repo, [`${parts(repo).base}/labels/${encodeURIComponent(name)}`, "--jq", ".name"], root, on); }
-  catch (e) { throw /HTTP 404/.test(e.message) ? new Error(`The label “${name}” is no longer in this repository.`) : e; }
-  await addLabel(repo, number, name, root, on);
-}
-
-export async function removeLabel(repo, number, name, root, on) {
-  await api(repo, ["-X", "DELETE", `${parts(repo).base}/issues/${number}/labels/${encodeURIComponent(name)}`], root, on);
-}
-
-const labelsOf = async (repo, number, root, on) =>
-  JSON.parse(await api(repo, [`${parts(repo).base}/issues/${number}/labels?per_page=100`, "--jq", "[.[].name]"], root, on));
 
 // Leave an issue that has the labels `now` with one priority label, `name`, or with none (null).
 // GitHub takes names that differ only in case for the same label.
@@ -259,12 +167,11 @@ export const tidyBody = body => (body ?? "").replace(/\r\n/g, "\n").replace(/^(?
 // and nothing is written. GitHub has no conditional write for issues, so a save made elsewhere
 // between this read and the write is still overwritten: the check narrows that moment, it can't close it.
 export async function editIssue(repo, number, change, base, root, on) {
-  const now = JSON.parse(await api(repo, [`${parts(repo).base}/issues/${number}`, "--jq", "{title, body}"], root, on));
+  const now = await readIssue(repo, number, root, on);
   if (now.title.trim() !== base.title.trim() || tidyBody(now.body) !== tidyBody(base.body)) {
     throw new Error("This issue was changed on GitHub after you started editing. Copy your text, cancel, refresh, and edit again.");
   }
-  const fields = ["title", "body"].filter(k => k in change).flatMap(k => ["-f", `${k}=${change[k]}`]);
-  if (fields.length) await api(repo, ["-X", "PATCH", `${parts(repo).base}/issues/${number}`, ...fields], root, on);
+  await writeIssue(repo, number, change, root, on);
 }
 
 // Who GitHub says belongs to a repository (an issue's `authorAssociation`). Anyone else is an
