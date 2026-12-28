@@ -344,12 +344,21 @@ test("labels are added and removed whatever their names and whoever's they are, 
 });
 
 test("a label is removed, and only that one, when another has its number for a name", async () => {
-  const bug = label(12, "bug"), twelve = label(3, "12");
+  const bug = label(12, "bug"), twelve = label(3, "12"), five = label(5, "5");
   for (const old of [true, false]) {
+    const own = server({ old, labels: [bug, five], issues: [issue(7, { labels: [bug, five] })] });
+    await removeLabel(REPO, 7, "5", "/a", null);
+    assert.deepEqual(names(own.issues[0]), ["bug"], "its own number is its name");
     for (const [on, left] of [[[bug, twelve], ["12"]], [[bug], []]]) {
       const s = server({ old, labels: [bug, twelve], issues: [issue(7, { labels: on })] });
       assert.deepEqual([(await removeLabel(REPO, 7, "bug", "/a", null)).map(l => l.name), names(s.issues[0])], [left, left], `old: ${old}`);
     }
+  }
+  // Its name is another one's number as well: an old server and a new one read each request differently.
+  for (const old of [true, false]) {
+    const s = server({ old, labels: [twelve, label(12, "3")], issues: [issue(7, { labels: [twelve, label(12, "3")] })] });
+    await assert.rejects(removeLabel(REPO, 7, "12", "/a", null), /Nothing was changed/, `old: ${old}`);
+    assert.deepEqual([names(s.issues[0]), s.writes], [["12", "3"], []], `old: ${old}`);
   }
   // The server says it was done, and the label is still there.
   const org = label(9, "bug"), s = server({ labels: [bug], org: [org], issues: [issue(7, { labels: [org] })] });

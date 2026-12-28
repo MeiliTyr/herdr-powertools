@@ -242,15 +242,20 @@ const shownLabels = labels => labels.map(l => ({ name: l.name, color: `#${l.colo
 // a label's number only, and since 17.0.5 the number of an organization's label isn't found, but its name is.
 // Newer ones also take a number for a name first: the label of that name goes, or nothing does, and the answer
 // is that it was done. So the name is sent first when the issue has such a label, and the labels are read after
-// each removal. The answer is addLabel()'s.
+// each removal. When the name is another label's number too, either one could take off the wrong label, and
+// nothing is sent. The answer is addLabel()'s.
 export async function removeLabel(repo, number, name, root, on) {
   const at = await connect(repo, root, on), read = async () => (await at.ask(`${at.base}/issues/${number}/labels`)).body;
   const remove = by => at.write("DELETE", `${at.base}/issues/${number}/labels/${encodeURIComponent(by)}`, 204).catch(e => { if (e.status !== 422) throw e; });
-  const before = await read();
+  const before = await read(), ids = before.filter(l => l.name === name).map(l => l.id), others = before.filter(l => l.name !== name);
+  const isName = id => others.some(l => l.name === String(id));
+  if (ids.some(isName) && others.some(l => String(l.id) === name)) {
+    throw new Error(`Nothing was changed: labels of this issue have each other's numbers for names, so the server could take off another one than “${name}”. Take it off on Forgejo.`);
+  }
   let now = before;
-  for (const { id } of before.filter(l => l.name === name)) {
+  for (const id of ids) {
     const there = () => now.some(l => l.id === id);
-    for (const by of before.some(l => l.name === String(id)) ? [name, id] : [id, name]) {
+    for (const by of isName(id) ? [name, id] : [id, name]) {
       if (!there()) break;
       await remove(by);
       now = await read();
