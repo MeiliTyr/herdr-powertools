@@ -77,7 +77,7 @@ func (c Connection) open(write bool) (*sql.DB, error) {
 		if c.Machine != "" {
 			// It covers the ssh login too, which gives up first and says why.
 			u.RawQuery = "sslmode=disable&connect_timeout=10"
-			return sql.OpenDB(postgres{c, u.String()}), nil
+			return sql.OpenDB(postgres{c, u.String(), pass}), nil
 		}
 		return sql.Open("postgres", u.String())
 	case "mysql", "mariadb":

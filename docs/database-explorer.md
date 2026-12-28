@@ -45,7 +45,7 @@ In a space on another machine the panel finds and opens the MySQL, MariaDB and P
 
 A connection you add there is listed under **Saved** in every space on that machine, such as the spaces of a project's worktrees. Editing or forgetting it changes it in all of them. The ones under **Found** still belong to the project the space is in.
 
-The helper runs on this computer and connects through `ssh`. Nothing has to be installed on the other machine. Passwords stay in this computer's credential store, and neither SQL nor passwords appear in process arguments there. Your SSH configuration has to meet two conditions:
+The helper runs on this computer and connects through `ssh`. Nothing has to be installed on the other machine. Passwords stay in this computer's credential store, and neither SQL nor passwords appear in process arguments there. A PostgreSQL password file and `PGPASSWORD` count only for databases on this computer. Your SSH configuration has to meet two conditions:
 
 - The machine's name in Herdr is a host that `ssh` knows, and it leads to that same machine.
 - `ssh` logs in without asking for anything, so use a key from an agent or one without a passphrase. Connect once in a terminal first to accept the host's key.

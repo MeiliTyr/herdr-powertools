@@ -145,13 +145,21 @@ func (d dialer) DialTimeout(_, _ string, _ time.Duration) (net.Conn, error) { re
 // login to a server that hangs would go on after Cancel.
 type postgres struct {
 	Connection
-	dsn string
+	dsn, password string
 }
 
 func (p postgres) Driver() driver.Driver { return &pq.Driver{} }
 
 func (p postgres) Connect(ctx context.Context) (driver.Conn, error) {
-	connector, err := pq.NewConnector(p.dsn)
+	cfg, err := pq.NewConfig(p.dsn)
+	if err != nil {
+		return nil, err
+	}
+	// Without a password the driver takes the one that PGPASSWORD or the password file has for
+	// 127.0.0.1, and that is this computer's. An empty Passfile means ~/.pgpass, and no file
+	// can have this name.
+	cfg.Password, cfg.Passfile = p.password, "\x00"
+	connector, err := pq.NewConnectorConfig(cfg)
 	if err != nil {
 		return nil, err
 	}

@@ -261,3 +261,50 @@ func TestCancelSilentServer(t *testing.T) {
 		}
 	}
 }
+
+// The driver looks up a missing password for 127.0.0.1, which is another machine here.
+func TestPasswordsOfThisComputer(t *testing.T) {
+	useStandInSSH(t)
+	got := make(chan string, 1)
+	server, port := listen(t, func(conn net.Conn) {
+		header := make([]byte, 5)
+		if _, err := io.ReadFull(conn, header[:4]); err != nil {
+			return
+		}
+		io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(header))-4)
+		conn.Write([]byte("R\x00\x00\x00\x08\x00\x00\x00\x03"))
+		if _, err := io.ReadFull(conn, header); err != nil {
+			return
+		}
+		password := make([]byte, binary.BigEndian.Uint32(header[1:])-4)
+		io.ReadFull(conn, password)
+		got <- strings.TrimSuffix(string(password), "\x00")
+	})
+	t.Setenv("SSH_TEST_SERVER", server)
+	file := filepath.Join(t.TempDir(), "pgpass")
+	if err := os.WriteFile(file, []byte("127.0.0.1:*:*:*:of this computer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []struct{ name, value string }{{"PGPASSFILE", file}, {"PGPASSWORD", "of this computer"}} {
+		t.Run(source.name, func(t *testing.T) {
+			t.Setenv(source.name, source.value)
+			for _, c := range []struct{ machine, secret, want string }{
+				{"", "", "of this computer"},
+				{"server-1", "", ""},
+				{"server-1", "ddev", "db"},
+			} {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				answer(ctx, Request{Action: "tables", Conn: Connection{Engine: "postgres", Database: "books", User: "alice", Port: port, Machine: c.machine, Secret: c.secret}})
+				cancel()
+				select {
+				case password := <-got:
+					if password != c.want {
+						t.Errorf("machine %q, entry %q: the server got %q", c.machine, c.secret, password)
+					}
+				default:
+					t.Errorf("machine %q, entry %q: the server got no password", c.machine, c.secret)
+				}
+			}
+		})
+	}
+}
