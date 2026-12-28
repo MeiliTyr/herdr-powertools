@@ -217,18 +217,31 @@ export async function addLabel(repo, number, name, root, on) {
   if (!label) throw new Error(`The label “${name}” is no longer in this repository.`);
   const now = await at.write("POST", `${at.base}/issues/${number}/labels`, 200, { labels: [label.id] });
   if (!now.some(l => l.id === label.id)) throw new Error(MOVED);   // a read of these labels answers 200 too
-  return now.map(l => ({ name: l.name, color: `#${l.color}` }));
+  return shownLabels(now);
 }
 export const addListed = addLabel;
+const shownLabels = labels => labels.map(l => ({ name: l.name, color: `#${l.color}` }));
 
 // One that is gone already stays gone: a server takes an exclusive label's place by itself. Forgejo 11 takes
 // a label's number only, and since 17.0.5 the number of an organization's label isn't found, but its name is.
+// Newer ones also take a number for a name first: the label of that name goes, or nothing does, and the answer
+// is that it was done. So the name is sent first when the issue has such a label, and the labels are read after
+// each removal. The answer is addLabel()'s.
 export async function removeLabel(repo, number, name, root, on) {
-  const at = await connect(repo, root, on), { body: now } = await at.ask(`${at.base}/issues/${number}/labels`);
-  const remove = by => at.write("DELETE", `${at.base}/issues/${number}/labels/${encodeURIComponent(by)}`, 204);
-  for (const l of now.filter(l => l.name === name)) {
-    await remove(l.id).catch(e => { if (e.status === 422) return remove(l.name); throw e; });
+  const at = await connect(repo, root, on), read = async () => (await at.ask(`${at.base}/issues/${number}/labels`)).body;
+  const remove = by => at.write("DELETE", `${at.base}/issues/${number}/labels/${encodeURIComponent(by)}`, 204).catch(e => { if (e.status !== 422) throw e; });
+  const before = await read();
+  let now = before;
+  for (const { id } of before.filter(l => l.name === name)) {
+    const there = () => now.some(l => l.id === id);
+    for (const by of before.some(l => l.name === String(id)) ? [name, id] : [id, name]) {
+      if (!there()) break;
+      await remove(by);
+      now = await read();
+    }
+    if (there()) throw new Error(`The label “${name}” is still on the issue: the server didn't take it off.`);
   }
+  return shownLabels(now);
 }
 
 // The names of an issue's labels.

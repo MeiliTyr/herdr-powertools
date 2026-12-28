@@ -283,7 +283,7 @@ test("a priority replaces the issue's other one, also where the server already t
     const s = server({ labels: [...levels, bug], issues: [issue(7, { labels: [levels[0], bug] })] });
     assert.deepEqual(await setPriority(REPO, 7, 3, false, "/a", null), { name: "Priority/Low", color: "#aaaaaa", labels: [{ name: "bug", color: "#aaaaaa" }, { name: "Priority/Low", color: "#aaaaaa" }] });
     assert.deepEqual(names(s.issues[0]).sort(), ["Priority/Low", "bug"], `exclusive: ${exclusive}`);
-    assert.equal(await setPriority(REPO, 7, null, false, "/a", null), null);
+    assert.deepEqual(await setPriority(REPO, 7, null, false, "/a", null), { labels: [{ name: "bug", color: "#aaaaaa" }] });
     assert.deepEqual(names(s.issues[0]), ["bug"]);
   }
 });
@@ -315,6 +315,20 @@ test("labels are added and removed whatever their names and whoever's they are, 
     await removeLabel(REPO, 7, "a/b c", "/a", null);
     assert.deepEqual(s.writes, [], "one that is gone already needs no write");
   }
+});
+
+test("a label is removed, and only that one, when another has its number for a name", async () => {
+  const bug = label(12, "bug"), twelve = label(3, "12");
+  for (const old of [true, false]) {
+    for (const [on, left] of [[[bug, twelve], ["12"]], [[bug], []]]) {
+      const s = server({ old, labels: [bug, twelve], issues: [issue(7, { labels: on })] });
+      assert.deepEqual([(await removeLabel(REPO, 7, "bug", "/a", null)).map(l => l.name), names(s.issues[0])], [left, left], `old: ${old}`);
+    }
+  }
+  // The server says it was done, and the label is still there.
+  const org = label(9, "bug"), s = server({ labels: [bug], org: [org], issues: [issue(7, { labels: [org] })] });
+  await assert.rejects(removeLabel(REPO, 7, "bug", "/a", null), /“bug” is still on the issue/);
+  assert.deepEqual(names(s.issues[0]), ["bug"]);
 });
 
 test("a write to a repository that was renamed since changes nothing, and says so", async () => {
@@ -392,6 +406,22 @@ test("a priority shows without an exclusive label it replaced that is no priorit
     app.visible = false;   // the change is finished, and the read after it waits
     await settle();
     assert.deepEqual([names(s.issues[0]), it.issues[0].names, it.issues[0].priority], [["bug", "Priority/High"], ["bug", "Priority/High"], 1], how);
+  }
+});
+
+test("after a label is removed the card shows what the server has, also a label added meanwhile", async () => {
+  const high = label(1, "Priority/High"), low = label(2, "Priority/Low"), bug = label(3, "bug"), late = label(4, "late");
+  for (const [how, change, left] of [
+    ["another priority", (it, cx) => it.setPriority(it.issues[0], 3, cx), ["bug", "Priority/Low", "late"]],
+    ["no priority", (it, cx) => it.setPriority(it.issues[0], null, cx), ["bug", "late"]],
+    ["a label taken off", (it, cx) => it.toggleLabel(it.issues[0], { name: "bug", color: "#aaaaaa" }, cx), ["Priority/High", "late"]],
+  ]) {
+    const { panel: it, cx, s } = await panel({ labels: [high, low, bug, late], issues: [issue(7, { labels: [high, bug] })] }), run = app.exec;
+    app.exec = async (cmd, args, o) => { const r = await run(cmd, args, o); if (args.includes("DELETE")) s.issues[0].labels.push(late); return r; };
+    change(it, cx);
+    app.visible = false;   // the change is finished, and the read after it waits
+    await settle();
+    assert.deepEqual([names(s.issues[0]), it.issues[0].names], [left, left], how);
   }
 });
 

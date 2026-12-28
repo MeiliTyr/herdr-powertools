@@ -721,7 +721,7 @@ export default class Issues extends View {
         return false;
       }
       // A label made just now: the levels offered are those the repository has from now on.
-      const known = this.repoLabels.get(source(repo, on)), label = set && { name: set.name, color: set.color };
+      const known = this.repoLabels.get(source(repo, on)), label = set?.name ? { name: set.name, color: set.color } : null;
       if (label && Array.isArray(known) && !known.some(l => l.name === label.name)) known.push(label);
       this.patch(repo, on, i.number, x => {
         const labels = set?.labels ?? [...(label ? [label] : []), ...x.labels.filter(l => !isPriority(l.name))];
