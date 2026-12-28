@@ -62,12 +62,17 @@ async function loginFor(fits, root, on, go = () => true) {
 }
 const loginAt = async (fits, root, on) => ({ login: (await logins(root, on)).find(fits), root, on });
 
-// The login a server is read with, by the repository's machine and the server: { name, on }. An issue is
-// changed with the login that read it, also when the machine stops answering or gets a login of its own in
-// between: another account may see and write other things. Only repoOf() looks for another.
-const chosen = new Map();
-const chosenKey = (server, on) => `${on ?? ""} ${server}`;
-const choose = (server, on, found) => chosen.set(chosenKey(server, on), { name: found.login.name, on: found.on });
+// The logins of a repository, by its machine and name: { name, on }. An issue is changed with the login that
+// read it (`readers`), also when the machine stops answering or gets a login of its own in between: another
+// account may see and write other things. `latest` is the one found last, which the next read of the issues
+// takes. Only repoOf() looks for another.
+const readers = new Map(), latest = new Map();
+const keyOf = (repo, on) => `${on ?? ""} ${repo}`;
+function noteLogin(key, { login, on }) {
+  const one = { name: login.name, on };
+  latest.set(key, one);
+  return one;
+}
 
 // Requests to the server of a login, as loginFor() found it: ask() reads, all() reads every page of a list,
 // and write() changes.
@@ -135,28 +140,31 @@ export async function repoOf(root, on, go) {
     // A fork's issues are in the repository it came from, when that one is a remote too, as with `gh`.
     const parent = here.parent?.full_name;
     const from = parent && all.some(m => m.path?.toLowerCase() === parent.toLowerCase() && of(login, m)) ? parent : here.full_name;
-    choose(web(login.url), on, found);
-    return { repo: nameOf(web(login.url), from), error: null };
+    const repo = nameOf(web(login.url), from);
+    noteLogin(keyOf(repo, on), found);
+    return { repo, error: null };
   } catch (e) { return { repo: null, error: e.message }; }
 }
 
 // The server of a repository as repoOf() writes it, with what the repository's addresses start with.
-// Null once `go()` says no, which only a read asks.
-async function connect(repo, root, on, go = () => true) {
+// Null once `go()` says no, which only a read asks. `issues` is for the read of the issues, which calls
+// keepLogin() at its end: unless another login was found meanwhile, changes are made with this one from then on.
+async function connect(repo, root, on, go = () => true, issues = false) {
   const [, at, owner, name] = /^(.+)\/([^/]+)\/([^/]+)$/.exec(repoName(repo));
-  const fits = l => web(l.url) === at, last = chosen.get(chosenKey(at, on));
+  const fits = l => web(l.url) === at, key = keyOf(repo, on), last = (issues ? null : readers.get(key)) ?? latest.get(key);
   const found = last ? await loginAt(l => fits(l) && l.name === last.name, on && !last.on ? undefined : root, last.on) : await loginFor(fits, root, on, go);
   if (!found || !go()) return null;
   if (!found.login) throw new Error(`tea has no login for ${at}. Add one with \`tea login add\`, then refresh.`);
-  if (!last) choose(at, on, found);
-  return { ...server(found), owner, base: `repos/${owner}/${name}` };
+  const used = last ?? noteLogin(key, found);
+  const keepLogin = () => { if (latest.get(key) === used) readers.set(key, used); };
+  return { ...server(found), owner, base: `repos/${owner}/${name}`, keepLogin };
 }
 
 // The open issues as GitHub would answer them (the last changed, at most 500), how many there are in all
 // (`total`), the repository's name as the server has it now (`own`) and the names of its labels.
 // `go()` is asked before each round of requests: once it says no, nothing more is run and the answer is null.
 export async function readIssues(repo, root, on, go) {
-  const at = await connect(repo, root, on, go);
+  const at = await connect(repo, root, on, go, true);
   if (!at) return null;
   const page = n => at.ask(`${at.base}/issues?type=issues&state=open&sort=recentupdate&limit=${PAGE}&page=${n}`);
   const [{ body: here }, first, labels, { body: people }] = await Promise.all([at.ask(at.base), page(1), labelsAt(at, go), at.ask(`${at.base}/assignees`)]);
@@ -166,6 +174,7 @@ export async function readIssues(repo, root, on, go) {
   // An issue changed between two pages moves to the first: it can come twice.
   const issues = new Map([first, ...rest].flatMap(p => p.body).map(i => [i.number, i]));
   const inside = new Set(people.map(p => p.login)), since = Date.parse(here.created_at);
+  at.keepLogin();
   return { nodes: [...issues.values()].slice(0, MOST).map(i => asGitHub(i, inside, since)), total, own: here.full_name, labels: labels.map(l => l.name) };
 }
 

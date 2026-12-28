@@ -215,23 +215,37 @@ test("a project on another machine is read with that machine's login, else with 
   }
 });
 
-test("an issue is changed with the login it was read with, until the repository is looked up again", async () => {
+test("an issue is changed with the login that read it, until another one has read the repository's issues", async () => {
   const [mine, theirs] = ["mine", "theirs"].map(name => [login(name, "https://git.example.com")]);
-  const edit = title => editIssue(REPO, 7, { title }, { title: "Old", body: "" }, "/a", "far");
-  for (const [first, then, used] of [[{ far: theirs }, {}, "theirs"], [{}, { far: theirs }, "mine"]]) {
-    const away = { ...first }, s = server({ logins: mine, away, issues: [issue(7, { title: "Old" })] });
+  // Which login a save uses, and the title after it.
+  const save = async s => {
+    s.used.clear(); s.issues[0].title = "Old";
+    await editIssue(REPO, 7, { title: "New" }, { title: "Old", body: "" }, "/a", "far").catch(e => assert.match(e.message, /no login for git\.example\.com/));
+    return [[...s.used], s.issues[0].title];
+  };
+  for (const [first, then, same, next] of [
+    [{ far: theirs }, {}, [[], "Old"], [["mine"], "New"]],                 // the machine doesn't answer any more
+    [{}, { far: theirs }, [["mine"], "New"], [["theirs"], "New"]],         // or it has a login now
+  ]) {
+    const away = { ...first }, s = server({ logins: mine, away, issues: [issue(7)] });
     await repoOf("/a", "far", yes);
     await fetchIssues(REPO, "/a", "far");
-    // The machine doesn't answer, or has a login now.
     delete away.far; Object.assign(away, then);
-    if (used === "theirs") { await assert.rejects(edit("New"), /no login for git\.example\.com/); assert.deepEqual(s.writes, []); }
-    else await edit("New");
-    assert.deepEqual([...s.used], [used]);
-    s.used.clear(); s.issues[0].title = "Old";
+    assert.deepEqual(await save(s), same);
+    // Looked up again, but the issues on screen are still those of the first login.
     await repoOf("/a", "far", yes);
-    await edit("New");
-    assert.deepEqual([[...s.used], s.issues[0].title], [[used === "mine" ? "theirs" : "mine"], "New"]);
+    assert.deepEqual(await save(s), same, "not read yet");
+    s.down = "dial tcp: i/o timeout";
+    await assert.rejects(fetchIssues(REPO, "/a", "far"), /timeout/);
+    s.down = null;
+    assert.deepEqual(await save(s), same, "a read that failed");
+    await fetchIssues(REPO, "/a", "far");
+    assert.deepEqual(await save(s), next);
   }
+  // Looking up another repository of the server doesn't change it: that one is read with this computer's login.
+  server({ remotes: { origin: "https://git.example.com/me/b" }, repo: { full_name: "me/b" }, logins: mine });
+  assert.equal((await repoOf("/b", "far", yes)).repo, "forgejo:git.example.com/me/b");
+  assert.deepEqual(await save(server({ logins: mine, away: { far: theirs }, issues: [issue(7)] })), [["theirs"], "New"]);
 });
 
 test("the open issues are read in pages as long as the server gives, at most 500", async () => {
