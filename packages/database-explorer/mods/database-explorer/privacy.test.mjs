@@ -1119,6 +1119,35 @@ test("a server added in a space on another machine is that machine's, and SQLite
   }
 });
 
+test("the spaces of another machine share its saved connections and passwords, and local spaces do not", async () => {
+  for (const [machine, other, shared] of [
+    ["server-1", "server-1", true],
+    ["server-1", "server-2", false],
+    ["server-1", undefined, false],
+    [undefined, undefined, false],
+  ]) {
+    const asked = [];
+    const { panel, cx, storage, settle } = panelFixture(async ({ Action }) => void asked.push(Action));
+    storage.clear();
+    Object.assign(panel, { search: { set_value() {} }, shut() {}, find() {} });
+    const visit = async (id, machine) => {
+      panel.load({ id, tabs: [], machine }, cx);
+      await settle();
+      return Array.from(panel.saved, (c) => c.Secret);
+    };
+    assert.deepEqual(await visit("s", machine), []);
+    panel.edit();
+    panel.submit(panel.form, null, cx);
+    await settle();
+    panel.persist(cx);
+    const [{ Secret }] = panel.saved;
+    // Its cleanup note is still in the store, so the next visit looks for the list that owns it.
+    assert.deepEqual(await visit("worktree", other), shared ? [Secret] : []);
+    assert.deepEqual(asked, ["save"], "the password in use is not deleted");
+    assert.deepEqual(await visit("s", machine), [Secret]);
+  }
+});
+
 test("no field of a class has the name of one of its methods, which it would hide", () => {
   for (const file of ["main", "viewer", "list", "overlays"]) {
     const src = readFileSync(new URL("./" + file + ".js", import.meta.url), "utf8");

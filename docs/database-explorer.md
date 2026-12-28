@@ -21,7 +21,7 @@ You can browse, sort and page through tables. **Copy still puts real values on y
 
 ## Connect
 
-Open **Databases** beside Git, press **Ctrl+Cmd+D**, or choose **Databases** in the command palette. The button and the key close the panel again. The feature must be on in Power Tools Settings → Features to connect: turn it off there only to hide it. While it is off, the panel says so, and its **Open Features…** button opens that page. Each space keeps its own connections. In a space on another machine they are that machine's databases: see [On another machine](#on-another-machine).
+Open **Databases** beside Git, press **Ctrl+Cmd+D**, or choose **Databases** in the command palette. The button and the key close the panel again. The feature must be on in Power Tools Settings → Features to connect: turn it off there only to hide it. While it is off, the panel says so, and its **Open Features…** button opens that page. Each space on this computer keeps its own connections. The spaces of another machine share theirs: see [On another machine](#on-another-machine).
 
 The panel's header has three buttons. Hover one to read what it does.
 
@@ -42,6 +42,8 @@ The helper normally removes its private temporary request file before processing
 ## On another machine
 
 In a space on another machine the panel finds and opens the MySQL, MariaDB and PostgreSQL databases that listen on that machine's own 127.0.0.1. The server form, the line under the pane's tabs and the confirmation of a write name the machine.
+
+A connection you add there is listed under **Saved** in every space on that machine, such as the spaces of a project's worktrees. Editing or forgetting it changes it in all of them. The ones under **Found** still belong to the project the space is in.
 
 The helper runs on this computer and connects through `ssh`. Nothing has to be installed on the other machine. Passwords stay in this computer's credential store, and neither SQL nor passwords appear in process arguments there. Your SSH configuration has to meet two conditions:
 

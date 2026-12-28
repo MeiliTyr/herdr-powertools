@@ -210,11 +210,17 @@ export default class Explorer extends View {
     });
   }
 
+  // Whose saved connections these are. 127.0.0.1 of another machine is the same from each of
+  // its spaces, so they share one list.
+  get owner() {
+    return this.machine ? "machine:" + this.machine : this.space;
+  }
+
   load(space, cx) {
     this.space = space.id;
     this.machine = space.machine;
     // Not `key`: a field hides the method of that name, and then no key works in the panel.
-    this.storedAs = "connections:" + space.id;
+    this.storedAs = "connections:" + this.owner;
     this.saved = JSON.parse(localStorage.getItem(this.storedAs) || "[]");
     this.found = [];
     this.fields[3].set_value("");
@@ -295,7 +301,7 @@ export default class Explorer extends View {
   queueSave(old) {
     const retired = this.store?.retired ?? [];
     const entry = secretOf(old);
-    if (entry && !this.saved.some((c) => c.Secret === entry)) retired.push({ space: this.space, entry });
+    if (entry && !this.saved.some((c) => c.Secret === entry)) retired.push({ space: this.owner, entry });
     this.store = { key: this.storedAs, text: JSON.stringify(this.saved), retired };
   }
 
@@ -314,8 +320,8 @@ export default class Explorer extends View {
   sweep(cx) {
     const notes = cleanupNotes();
     if (!notes.length) return;
-    const savedOf = (space) =>
-      space === this.space ? this.saved : JSON.parse(localStorage.getItem("connections:" + space) || "[]");
+    const savedOf = (owner) =>
+      owner === this.owner ? this.saved : JSON.parse(localStorage.getItem("connections:" + owner) || "[]");
     // A note a saved connection owns goes now. The others stay until their delete succeeds
     // (render() drops them then), so a failed or cut-off delete is tried again next time.
     const left = unclaimed(notes, savedOf);
@@ -368,7 +374,7 @@ export default class Explorer extends View {
         if (fresh) {
           this.saving = fresh;
           const notes = cleanupNotes();
-          localStorage.setItem(NOTES, JSON.stringify([...notes, { space: this.space, entry: fresh, pending: true }]));
+          localStorage.setItem(NOTES, JSON.stringify([...notes, { space: this.owner, entry: fresh, pending: true }]));
           await localStorage.flush();
           if (!current()) return void this.cleared.add(fresh);
           const task = {};
