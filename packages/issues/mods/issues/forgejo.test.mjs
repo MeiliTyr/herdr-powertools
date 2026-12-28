@@ -197,6 +197,12 @@ test("a project on another machine is read with that machine's login, else with 
   s = server({ logins: mine });
   assert.equal(await repoOf("/a", "far", () => s.ran.length < 2), null);
   assert.deepEqual(s.ran, ["git remote", "tea logins"]);
+  for (const read of [go => fetchIssues(REPO, "/a", "far", go), go => listLabels(REPO, "/a", "far", go)]) {
+    for (const away of [{}, { far: mine }]) {
+      s = server({ logins: mine, away });
+      assert.deepEqual([await read(() => s.ran.length < 1), s.at], [null, ["far:/a"]]);
+    }
+  }
 });
 
 test("the open issues are read in pages as long as the server gives, at most 500", async () => {
@@ -356,6 +362,18 @@ test("an exclusive label shows without the one it replaced, also before the next
   app.visible = false;   // the change is finished, and the read after it waits
   await settle();
   assert.deepEqual([names(s.issues[0]), it.issues[0].names, it.issues[0].labels[1]], [["bug", "Status/Done"], ["bug", "Status/Done"], { name: "Status/Done", color: "#aaaaaa" }]);
+});
+
+test("a card's labels stop being read once the panel is hidden, and are read when it shows", async () => {
+  const { panel: it, cx, s, draw } = await panel({ labels: Array.from({ length: 60 }, (_, k) => label(k + 1, `l${k}`)), issues: [issue(7)] });
+  const pages = () => s.asked.splice(0).filter(a => /a\/labels\?/.test(a)).map(a => /page=(\d+)$/.exec(a)[1]), run = app.exec;
+  pages();
+  app.exec = async (cmd, args, o) => { const r = await run(cmd, args, o); if (args.at(-1).includes("a/labels?")) app.visible = false; return r; };
+  it.expand(7, cx); await settle(); await draw();
+  assert.deepEqual([pages(), it.labels()], [["1"], undefined]);
+  app.exec = run; app.visible = true;
+  await draw(); await settle();
+  assert.deepEqual([pages(), it.labels()?.length], [["1", "2"], 60]);
 });
 
 test("a server without a login says how to add one, for either service", async () => {

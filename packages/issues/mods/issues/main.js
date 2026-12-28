@@ -777,8 +777,10 @@ export default class Issues extends View {
     const current = () => this.repoLabels.get(from) === reading;
     cx.spawn(async cx => {
       try {
-        const labels = await listLabels(repo, root, on);
-        if (current()) this.repoLabels.set(from, labels);
+        const labels = await listLabels(repo, root, on, () => this.shown());
+        if (current() && labels) this.repoLabels.set(from, labels);
+        // Stopped, since the panel went out of sight: read again once it shows (`due`).
+        else if (current()) { this.repoLabels.delete(from); this.labelsOwed = true; this.wasShown = false; }
       } catch (e) {
         if (!current()) return;
         this.repoLabels.delete(from);
