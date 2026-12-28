@@ -20,8 +20,9 @@ const login = (name, url, more = {}) => ({ name, url, ssh_host: url.replace(/^ht
 // `old` is a server that removes a label by its number only; a new one looks for the name first, then for
 // the number among the repository's own labels. `moved` is one where the repository was renamed since: its
 // redirect turns a write into a read. `logins` are this computer's, and `away` those of other machines by
-// name. `ran` lists the programs run, `at` the machine and folder of each, `asked` the requests, `used` the
-// logins they named, and `writes` each write as "METHOD path" with its body.
+// name, where a text is the error of a `tea` that fails. `ran` lists the programs run, `at` the machine and
+// folder of each, `asked` the requests, `used` the logins they named, and `writes` each write as "METHOD path"
+// with its body.
 function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logins = [login("work", "https://git.example.com")], software = "forgejo", most = 50,
   repo = {}, labels = [], org = null, members = ["noor"], issues = [], down = null, refuse = null, old = false, moved = false, away = {} } = {}) {
   const s = { ran: [], at: [], asked: [], used: new Set(), writes: [], labels, org, issues, down, refuse, logins, moved };
@@ -70,6 +71,7 @@ function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logi
     if (cmd === "gh") return ok("https://github.com/me/mirror");
     const has = on ? away[on] : s.logins;
     if (!has) throw new Error("tea: program not found");
+    if (typeof has === "string") return { code: 1, stdout: "", stderr: has };
     if (args[0] === "logins") return ok(JSON.stringify(has));
     assert.equal(args[0], "api");
     // Without `--login`, tea sends the token of its environment, or of its default login, to that one's server.
@@ -220,7 +222,7 @@ test("an issue is changed with the login that read it, until another one has rea
   // Which login a save uses, and the title after it.
   const save = async s => {
     s.used.clear(); s.issues[0].title = "Old";
-    await editIssue(REPO, 7, { title: "New" }, { title: "Old", body: "" }, "/a", "far").catch(e => assert.match(e.message, /no login for git\.example\.com/));
+    await editIssue(REPO, 7, { title: "New" }, { title: "Old", body: "" }, "/a", "far").catch(e => assert.match(e.message, /logins of tea for git\.example\.com/));
     return [[...s.used], s.issues[0].title];
   };
   for (const [first, then, same, next] of [
@@ -383,6 +385,24 @@ test("a refused request says why, though tea ends as if it had worked", async ()
   await assert.rejects(fetchIssues(REPO, "/a", null), e => /tea login add/.test(e.message) && isDenied(e.message));
   server({ down: "Error: request failed: dial tcp: connection refused" });
   await assert.rejects(fetchIssues(REPO, "/a", null), e => /connection refused/.test(e.message) && !isDenied(e.message));
+});
+
+test("a machine that can't list its logins says nothing about access, one without the login does", async () => {
+  const theirs = [login("theirs", "https://git.example.com")], read = on => fetchIssues(REPO, "/a", on);
+  const passes = e => /Couldn't list the logins of tea/.test(e.message) && !isDenied(e.message);
+  for (const [on, broken] of [["off", undefined], ["slow", "connection timed out"]]) {
+    // Before a login was found, with none on this computer either.
+    const away = { [on]: broken };
+    server({ logins: [], away });
+    await assert.rejects(read(on), passes, on);
+    // After one was.
+    away[on] = theirs;
+    await read(on);
+    away[on] = broken;
+    await assert.rejects(read(on), passes, on);
+    away[on] = [];
+    await assert.rejects(read(on), e => isDenied(e.message), on);
+  }
 });
 
 test("a repository is named as people write it, with its service beside it", () => {

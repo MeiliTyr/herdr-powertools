@@ -42,25 +42,27 @@ function place(address) {
   return path ? { server: null, host: ssh[1].toLowerCase(), path } : null;
 }
 
-// The logins `tea` has on a machine: [{ name, url, ssh_host, default: "true" or "false" }], the default
-// one first. None without `tea`.
-async function logins(root, on) {
+// The login that `fits` a repository among those `tea` has on a machine, its default one first, and where
+// that `tea` is: { login, error, root, on }. `login` is { name, url, ssh_host, default: "true" or "false" },
+// or undefined. `error` is why the logins couldn't be listed: no `tea`, or a machine out of reach.
+async function loginAt(fits, root, on) {
   try {
     const r = await exec("tea", ["logins", "list", "--output", "json"], { cwd: root, on, timeout: TIMEOUT });
-    const all = r.code === 0 ? JSON.parse(r.stdout) ?? [] : [];
-    return all.sort((a, b) => (b.default === "true") - (a.default === "true"));
-  } catch { return []; }
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `tea exited ${r.code}`);
+    const all = JSON.parse(r.stdout) ?? [];
+    return { login: all.sort((a, b) => (b.default === "true") - (a.default === "true")).find(fits), error: null, root, on };
+  } catch (e) { return { login: undefined, error: String(e?.message ?? e), root, on }; }
 }
 
-// The login that `fits` a repository, and where its `tea` is: { login, root, on }. The repository's machine
-// comes first, then this computer, where the repository's folder isn't. `login` is undefined when neither has
-// one. `go()` is asked in between: once it says no, the answer is null.
+// The same for the repository's machine, then for this computer, where the repository's folder isn't.
+// `go()` is asked in between: once it says no, the answer is null.
 async function loginFor(fits, root, on, go = () => true) {
   const there = await loginAt(fits, root, on);
   if (there.login || !on) return there;
-  return go() ? loginAt(fits, undefined, null) : null;
+  if (!go()) return null;
+  const here = await loginAt(fits, undefined, null);
+  return { ...here, error: there.error ?? here.error };
 }
-const loginAt = async (fits, root, on) => ({ login: (await logins(root, on)).find(fits), root, on });
 
 // The logins of a repository, by its machine and name: { name, on }. An issue is changed with the login that
 // read it (`readers`), also when the machine stops answering or gets a login of its own in between: another
@@ -154,7 +156,8 @@ async function connect(repo, root, on, go = () => true, issues = false) {
   const fits = l => web(l.url) === at, key = keyOf(repo, on), last = (issues ? null : readers.get(key)) ?? latest.get(key);
   const found = last ? await loginAt(l => fits(l) && l.name === last.name, on && !last.on ? undefined : root, last.on) : await loginFor(fits, root, on, go);
   if (!found || !go()) return null;
-  if (!found.login) throw new Error(`tea has no login for ${at}. Add one with \`tea login add\`, then refresh.`);
+  // The second text says that there is no access, and the panel then drops the issues it has (isDenied()).
+  if (!found.login) throw new Error(found.error ? `Couldn't list the logins of tea for ${at}: ${found.error}` : `tea has no login for ${at}. Add one with \`tea login add\`, then refresh.`);
   const used = last ?? noteLogin(key, found);
   const keepLogin = () => { if (latest.get(key) === used) readers.set(key, used); };
   return { ...server(found), owner, base: `repos/${owner}/${name}`, keepLogin };
