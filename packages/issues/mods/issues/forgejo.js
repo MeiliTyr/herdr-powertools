@@ -181,13 +181,15 @@ export async function createLabel(repo, { name, color, description }, root, on) 
   return { name, color: `#${color}`, description };
 }
 
-// Labels are added by their number: older servers don't take a name.
+// Labels are added by their number: older servers don't take a name. The answer is the issue's labels
+// ([{ name, color }]), since an exclusive one replaces another.
 export async function addLabel(repo, number, name, root, on) {
   const at = await connect(repo, root, on), all = await labelsAt(at);
   const label = all.find(l => l.name === name) ?? all.find(l => l.name.toLowerCase() === name.toLowerCase());
   if (!label) throw new Error(`The label “${name}” is no longer in this repository.`);
   const now = await at.write("POST", `${at.base}/issues/${number}/labels`, 200, { labels: [label.id] });
   if (!now.some(l => l.id === label.id)) throw new Error(MOVED);   // a read of these labels answers 200 too
+  return now.map(l => ({ name: l.name, color: `#${l.color}` }));
 }
 export const addListed = addLabel;
 

@@ -806,9 +806,10 @@ export default class Issues extends View {
 
   toggleLabel(i, label, cx) {
     const has = i.names.includes(label.name);
-    this.write(i.number, "labels", cx, (repo, root, on) => (has ? removeLabel : addListed)(repo, i.number, label.name, root, on), (_done, repo, on) =>
+    this.write(i.number, "labels", cx, (repo, root, on) => (has ? removeLabel : addListed)(repo, i.number, label.name, root, on), (now, repo, on) =>
       this.patch(repo, on, i.number, x => {
-        const labels = has ? x.labels.filter(l => l.name !== label.name) : [...x.labels, { name: label.name, color: label.color }];
+        // Forgejo answers with the issue's labels.
+        const labels = now ?? (has ? x.labels.filter(l => l.name !== label.name) : [...x.labels, { name: label.name, color: label.color }]);
         return { labels, names: labels.map(l => l.name) };
       }));
   }

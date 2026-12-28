@@ -317,6 +317,15 @@ test("the panel shows and changes the issues of a Forgejo repository, and names 
   assert.ok(menu.rows(app.commands.at(-1)[1].props.menu).some(r => r.label === "Open on Forgejo"));
 });
 
+test("an exclusive label shows without the one it replaced, also before the next read", async () => {
+  const [todo, done] = ["Status/Todo", "Status/Done"].map((name, k) => label(k + 1, name, { exclusive: true })), bug = label(3, "bug");
+  const { panel: it, cx, s } = await panel({ labels: [todo, done, bug], issues: [issue(7, { labels: [bug, todo] })] });
+  it.toggleLabel(it.issues[0], { name: "Status/Done", color: "#aaaaaa" }, cx);
+  app.visible = false;   // the change is finished, and the read after it waits
+  await settle();
+  assert.deepEqual([names(s.issues[0]), it.issues[0].names, it.issues[0].labels[1]], [["bug", "Status/Done"], ["bug", "Status/Done"], { name: "Status/Done", color: "#aaaaaa" }]);
+});
+
 test("a server without a login says how to add one, for either service", async () => {
   const p = await open(), run = app.exec;
   app.exec = (cmd, args, o) => args[0] === "repo" ? { code: 1, stdout: "", stderr: "none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`" } : run(cmd, args, o);
