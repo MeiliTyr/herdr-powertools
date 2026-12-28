@@ -2,11 +2,11 @@
 // What labels say, the groups and their order, the search, the text for an agent, and what is written to GitHub.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { app, data, hub } from "../../../../docs/tests/issues-host.mjs";
+import { app, data, forge } from "../../../../docs/tests/issues-host.mjs";
 
 const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, priorityLabel, priorityLevels,
   setPriority, editIssue, createLabel, addPriority, tidyBody } = data;
-const { addLabel, addListed, removeLabel, listLabels } = hub;
+const { addLabel, addListed, removeLabel, listLabels } = forge;
 
 test("priority labels in the spellings repositories use, from 0 (most urgent) to 3", () => {
   const priorities = {

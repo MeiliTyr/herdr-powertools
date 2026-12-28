@@ -1,4 +1,4 @@
-// What the open issues of a repository say, and the ways to group them. hub.js reads and writes
+// What the open issues of a repository say, and the ways to group them. forge.js reads and writes
 // them; here is when a write is right: one priority label an issue, none made without a yes
 // (setPriority), and no title or body saved over someone else's (editIssue).
 // Nothing touches the app but `exec`, so it runs under `node`.
@@ -7,12 +7,13 @@
 // sub-issues come first, and labels are read by the spellings repositories commonly use
 // (priorityOf, typeOf, areaOf, isBlockedLabel below).
 
-import { readIssues, readIssue, writeIssue, labelsOf, listLabels, addLabel, removeLabel, createLabel as makeLabel } from "./hub.js";
+import { readIssues, readIssue, writeIssue, labelsOf, listLabels, addLabel, removeLabel, createLabel as makeLabel, forgeName, repoName } from "./forge.js";
 
-// Does gh's error say that its login can't see the repository (any more), or that it has none? Not when
-// GitHub is out of reach or the rate limit is used up: that passes, and says nothing about access.
+// Does the error of `gh` or `tea` say that its login can't see the repository (any more), or that it has
+// none? Not when the server is out of reach or the rate limit is used up: that passes, and says nothing
+// about access.
 export function isDenied(error) {
-  return !/rate limit/i.test(error) && /could not resolve to a repository|bad credentials|http 40[13]\b|gh auth login|saml enforcement|not accessible by/i.test(error);
+  return !/rate limit/i.test(error) && /could not resolve to a repository|bad credentials|http 40[13]\b|gh auth login|tea login add|saml enforcement|not accessible by/i.test(error);
 }
 
 // The open issues (the last changed, at most 500), how many there are in all (`total`), and whether
@@ -141,7 +142,7 @@ export async function addPriority(repo, number, name, root, on) {
 // label ({ name, color }) or null. It is the repository's own label for the level; only a
 // repository with no priority labels at all gets `priority:P<n>` made, and that only with `create`:
 // without it nothing is written and the answer is { missing: the label's name }. The issue's labels
-// are read from GitHub first, so a label someone added since the panel last read it is kept.
+// are read again first, so a label someone added since the panel last read it is kept.
 export async function setPriority(repo, number, priority, create, root, on) {
   const now = await labelsOf(repo, number, root, on);
   let want = null;
@@ -163,13 +164,13 @@ export async function setPriority(repo, number, priority, create, root, on) {
 export const tidyBody = body => (body ?? "").replace(/\r\n/g, "\n").replace(/^(?:[ \t]*\n)+/, "").trimEnd();
 
 // Change an issue's title, body or both: only the fields in `change` are written. `base` is what
-// they were when editing started: if GitHub has something else now, someone changed it meanwhile
-// and nothing is written. GitHub has no conditional write for issues, so a save made elsewhere
+// they were when editing started: if the server has something else now, someone changed it meanwhile
+// and nothing is written. There is no conditional write for issues, so a save made elsewhere
 // between this read and the write is still overwritten: the check narrows that moment, it can't close it.
 export async function editIssue(repo, number, change, base, root, on) {
   const now = await readIssue(repo, number, root, on);
   if (now.title.trim() !== base.title.trim() || tidyBody(now.body) !== tidyBody(base.body)) {
-    throw new Error("This issue was changed on GitHub after you started editing. Copy your text, cancel, refresh, and edit again.");
+    throw new Error(`This issue was changed on ${forgeName(repo)} after you started editing. Copy your text, cancel, refresh, and edit again.`);
   }
   await writeIssue(repo, number, change, root, on);
 }
@@ -346,7 +347,7 @@ export function forAgent(repo, i, most = Infinity, trusted = true) {
   const clean = s => s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "").replace(UNSEEN, "");
   const body = uncomment(clean(i.body)).trim();
   const text = body.length > most ? `${body.slice(0, most).trimEnd()}\n\n${trusted ? CUT : CUT_UNREAD}` : body;
-  return [`GitHub issue ${repo}#${i.number}: ${clean(i.title)}\n${i.url}`, text || "(No description.)"].join("\n\n");
+  return [`${forgeName(repo)} issue ${repoName(repo)}#${i.number}: ${clean(i.title)}\n${i.url}`, text || "(No description.)"].join("\n\n");
 }
 
 export const CUT = "(The description is cut here. Read the rest at the address above.)";

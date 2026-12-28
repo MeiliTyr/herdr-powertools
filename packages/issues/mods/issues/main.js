@@ -1,8 +1,8 @@
-// The Issues panel: the open GitHub issues of the repository the focused pane is in, grouped by
-// priority, flow, area or type, with what blocks what. A click on an issue unfolds its body under
-// it, where its priority and labels can be set and its title and body edited.
+// The Issues panel: the open issues of the repository the focused pane is in, on GitHub or a Forgejo
+// server, grouped by priority, flow, area or type, with what blocks what. A click on an issue unfolds
+// its body under it, where its priority and labels can be set and its title and body edited.
 //
-//   refresh()   finds the repository (git, then `gh repo view`) and reads its issues (data.js)
+//   refresh()   finds the repository (git, then forge.js) and reads its issues (data.js)
 //   due()       on a timer: reads again when the folder changed, every few minutes while shown,
 //               and soon after a commit, merge, pull or push moves the repository's branches
 //   listKey()   the keys of the list, while the panel has the keyboard
@@ -10,9 +10,9 @@
 //
 // Switching projects is instant for a folder seen before: which repository a folder belongs to is
 // remembered (the refresh button looks it up again), and the last few repositories' issues are kept
-// and shown at once while GitHub is read again in the background.
+// and shown at once while the server is read again in the background.
 //
-// The panel writes to GitHub only when asked to in an unfolded card: its labels (priority among
+// The panel writes to the server only when asked to in an unfolded card: its labels (priority among
 // them), and its title and body (data.js). A label the repository lacks is made only after a yes.
 //
 // An agent can be started on an issue, in a new tab or a new worktree (`begin()`), and a
@@ -21,7 +21,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, TextareaState } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, layoutOptions, shared, nextCommand, openOverlay, run, checking, keys, knownAgents, notify } from "herdr";
-import { repoOf, listLabels, addLabel, addListed, removeLabel } from "./hub.js";
+import { repoOf, listLabels, addLabel, addListed, removeLabel, forgeName, repoName } from "./forge.js";
 import { fetchIssues, isDenied, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, createLabel, addPriority, tidyBody, branchFor, startArgs, START_TEXT,
   inProgress, PULL_WORDS, UNIX, COPY_TEXT, CUT_UNREAD } from "./data.js";
@@ -316,12 +316,13 @@ export default class Issues extends View {
           if (this.ticket !== ticket) return;
           root = top.code === 0 ? top.stdout.trim() : null;
           if (!root) { this.forget(key); this.show(null, null, on); this.none = "Not a Git repository"; return; }
-          // Several folders share a git root: ask `gh` only for a root not seen yet (or on ↻).
+          // Several folders share a git root: ask only for a root not seen yet (or on ↻).
           repo = force ? null : Object.values(this.places).find(p => p.root === root && p.on === on)?.repo;
           if (!repo) {
             if (!go()) return stop();
-            const found = await repoOf(root, on);
+            const found = await repoOf(root, on, go);
             if (this.ticket !== ticket) return;
+            if (!found) return stop();
             const was = this.places[key]?.repo;
             // A remote belongs to the whole checkout. Keep other machines and nested roots separate.
             if (force) {
@@ -334,7 +335,9 @@ export default class Issues extends View {
             if (!found.repo) {
               if (was && isDenied(found.error ?? "")) this.drop(source(was, on), turn);
               this.forget(key); this.show(null, root, on);
-              this.error = /no git remotes/i.test(found.error ?? "") ? "This Git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`;
+              this.error = /no git remotes/i.test(found.error ?? "") ? "This Git repository has no remote. Add one with `git remote add origin <url>`, then refresh."
+                : /known GitHub host/i.test(found.error ?? "") ? "There is no login for this repository's server. Add one with `gh auth login` for GitHub or `tea login add` for Forgejo, then refresh."
+                : `Couldn't find the ${found.forge} repository${found.error ? `: ${found.error}` : ""}`;
               return;
             }
             repo = found.repo;
@@ -922,7 +925,7 @@ export default class Issues extends View {
     this.cursor = { group: g.id, number: i.number };
     // A popup is as tall as its rows: `height` is only the most.
     openOverlay({ mod: MOD, kind: "popup", width: 236, height: 330, props: { menu: {
-      panel: this.panelId, source: source(this.repo, this.on), number: i.number, title: i.title, url: i.url,
+      panel: this.panelId, source: source(this.repo, this.on), number: i.number, title: i.title, url: i.url, forge: forgeName(this.repo),
       start: this.startWith ? this.startWith.name ?? this.startWith.agent : null,
     }, refocus } });
   }
@@ -1087,7 +1090,7 @@ export default class Issues extends View {
   // hides some of what is written, and what is read here is what is sent.
   warning(i, t) {
     const { text, how } = this.wary, copy = how === "copy";
-    const who = i.author ? `@${i.author} is not a member of ${this.repo}.` : "The author of this issue isn't known to be a member of this repository.";
+    const who = i.author ? `@${i.author} is not a member of ${repoName(this.repo)}.` : "The author of this issue isn't known to be a member of this repository.";
     // A cut description is not all there is, and the agent is not sent for the rest (CUT_UNREAD).
     const what = text.endsWith(CUT_UNREAD) ? "The description is long: only the part shown here is " : "This is all that is ";
     return v_flex().id(`wary-${i.number}`).p(8).gap(6).rounded(6).border_1().border_color(t.blocked).bg(t.background).text_size(11.5)
@@ -1295,7 +1298,7 @@ export default class Issues extends View {
         .child(this.button(t, `copy-${i.number}`, this.copied?.number === i.number ? "Copied" : "Copy for agent", cx => this.copyForAgent(i, cx),
           { tip: "Copy the title, description and URL, to paste into an agent's prompt (C)" }))
         .child(this.button(t, `edit-${i.number}`, "Edit…", cx => this.startEditing(i, cx), { tip: "Edit the title and description" }))
-        .child(this.button(t, `gh-${i.number}`, "Open on GitHub", cx => this.open(i.url, cx), { icon: `mods/${MOD}/open.svg`, tip: "Open in the browser (O)" }))))
+        .child(this.button(t, `gh-${i.number}`, `Open on ${forgeName(this.repo)}`, cx => this.open(i.url, cx), { icon: `mods/${MOD}/open.svg`, tip: "Open in the browser (O)" }))))
       // Also while the issue is edited: the buttons are away then, but `S` and the menu still start.
       .when(this.choosing?.number === i.number, el => el.child(this.chooser(i, t)))
       .when(this.wary?.number === i.number, el => el.child(this.warning(i, t)))
@@ -1316,7 +1319,7 @@ export default class Issues extends View {
       .when(Boolean(failed), el => el.child(this.note(t, failed, true)))
       .when(Boolean(editing), el => el.child(h_flex().gap(6).items_center()
         .child(this.button(t, `save-${i.number}`, saving === "edit" ? "Saving…" : "Save", cx => this.save(i.number, cx),
-          { kind: "primary", tip: `Save the title and description to GitHub (${mac() ? "⌘↩" : "Ctrl+Enter"})`, still: saving === "edit", off: Boolean(saving) && saving !== "edit" }))
+          { kind: "primary", tip: `Save the title and description to ${forgeName(this.repo)} (${mac() ? "⌘↩" : "Ctrl+Enter"})`, still: saving === "edit", off: Boolean(saving) && saving !== "edit" }))
         .child(this.button(t, `cancel-${i.number}`, "Cancel", () => { this.closeEditing(i.number); this.failed.delete(i.number); },
           { tip: "Drop the changes", off: Boolean(saving) }))));
   }
@@ -1324,7 +1327,7 @@ export default class Issues extends View {
   // Only its buttons answer it: the Enter that asked, pressed twice, must not also say yes.
   question(q, t) {
     return v_flex().id(`ask-${q.number}`).p(8).gap(6).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(11.5)
-      .child(div().whitespace_normal().child(`Create the label “${q.name}” in ${this.repo}?${q.why ? ` ${q.why}` : ""}`))
+      .child(div().whitespace_normal().child(`Create the label “${q.name}” in ${repoName(this.repo)}?${q.why ? ` ${q.why}` : ""}`))
       .child(h_flex().gap(6)
         .child(this.button(t, `ask-yes-${q.number}`, "Create label", cx => { this.asking = null; q.yes(cx); }, { kind: "primary" }))
         .child(this.button(t, `ask-no-${q.number}`, "Cancel", () => { this.asking = null; })));
@@ -1443,7 +1446,7 @@ export default class Issues extends View {
       // Header: the repository at the right end, and a refresh button.
       .child(h_flex().h(32).flex_none().pl(14).pr(8).gap(2).items_center()
         .child(div().flex_none().font_medium().child("Issues"))
-        .child(div().flex_1().min_w(0).truncate().text_right().px(6).text_color(t.dim).child(this.repo ?? ""))
+        .child(div().flex_1().min_w(0).truncate().text_right().px(6).text_color(t.dim).child(this.repo ? repoName(this.repo) : ""))
         .child(refresh))
       // How the list is grouped, the search, and what is in it.
       .child(h_flex().flex_none().px(12).pb(6).gap(6).items_center()

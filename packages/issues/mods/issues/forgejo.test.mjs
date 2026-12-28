@@ -1,0 +1,311 @@
+// node --test packages/issues/mods/issues/forgejo.test.mjs
+// Which service a repository is on, and what is read from and written to a Forgejo server through `tea`.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { app, data, forge, menu, open, settle } from "../../../../docs/tests/issues-host.mjs";
+
+const { fetchIssues, isDenied, forAgent, setPriority, addPriority, createLabel, editIssue } = data;
+const { repoOf, listLabels, addLabel, addListed, removeLabel, forgeName, repoName } = forge;
+
+const REPO = "forgejo:git.example.com/me/a";
+const yes = () => true;
+const label = (id, name, more = {}) => ({ id, name, color: "aaaaaa", description: "", is_archived: false, exclusive: false, ...more });
+const issue = (number, more = {}) => ({ number, title: `t${number}`, body: "", html_url: `https://git.example.com/me/a/issues/${number}`, user: { login: "noor" },
+  created_at: "2026-02-01T00:00:00Z", updated_at: "2026-02-02T00:00:00Z", comments: 0, assignees: null, labels: [], ...more });
+const login = (name, url, more = {}) => ({ name, url, ssh_host: url.replace(/^https?:\/\//, "").split("/")[0], user: "robin", default: "false", ...more });
+
+// A stand-in for `git remote -v`, `gh repo view` and `tea` with a Forgejo server behind it, which holds one
+// repository. As the real ones do, `tea api` ends with 0 whatever the server answers and writes the answer's
+// status to stderr, and the server gives at most `most` entries a page and takes an exclusive label's place.
+// `old` is a server that removes a label by its number only; a new one looks for the name first, then for
+// the number among the repository's own labels. `moved` is one where the repository was renamed since: its
+// redirect turns a write into a read. `ran` lists the programs run, `asked` the requests, and `writes` each
+// write as "METHOD path" with its body.
+function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logins = [login("work", "https://git.example.com")], software = "forgejo", most = 50,
+  repo = {}, labels = [], org = null, members = ["noor"], issues = [], down = null, refuse = null, old = false, moved = false } = {}) {
+  const s = { ran: [], asked: [], writes: [], labels, org, issues, down, refuse, logins, moved };
+  const known = () => [...s.labels, ...(Array.isArray(s.org) ? s.org : [])];
+  const at = { full_name: "me/a", created_at: "2026-01-01T00:00:00Z", parent: null, ...repo };
+  const page = (list, query) => {
+    const size = Math.min(most, Number(query.get("limit"))), from = (Number(query.get("page")) - 1) * size;
+    return { body: list.slice(from, from + size), total: list.length };
+  };
+  const answer = (method, path, body) => {
+    const [where, search = ""] = path.split("?"), query = new URLSearchParams(search);
+    const missing = { status: 404, body: { message: "The target couldn't be found." } };
+    if (s.refuse?.test(`${method} ${where}`)) return { status: 403, body: { message: "token does not have at least one of required scope(s)" } };
+    if (where === "/api/forgejo/v1/version") return software === "forgejo" ? { body: { version: "13.0.0" } } : missing;
+    if (where === "orgs/me/labels") return Array.isArray(s.org) ? page(s.org, query) : missing;
+    if (where.toLowerCase() === `repos/${at.full_name}`) return { body: at };
+    const [, rest] = /^repos\/me\/a\/(.+)$/.exec(where) ?? [];
+    if (!rest) return missing;
+    if (s.moved) method = "GET";
+    if (method !== "GET") s.writes.push(body ? [`${method} ${rest}`, body] : [`${method} ${rest}`]);
+    if (rest === "assignees") return { body: members.map(login => ({ login })) };
+    if (rest === "labels" && method === "POST") { const made = label(900 + s.labels.length, body.name, { color: body.color.slice(1) }); s.labels.push(made); return { status: 201, body: made }; }
+    if (rest === "labels") return page(s.labels, query);
+    if (rest === "issues") return page(s.issues, query);
+    const [, number, , by] = /^issues\/(\d+)(\/labels(?:\/([^/]+))?)?$/.exec(rest) ?? [], found = s.issues.find(i => i.number === Number(number));
+    if (!found || (by && method === "GET")) return missing;
+    if (method === "PATCH") { Object.assign(found, body); return { status: 201, body: found }; }
+    if (method === "DELETE") {
+      const named = l => l.name === decodeURIComponent(by), numbered = l => l.id === Number(by);
+      const gone = old ? known().find(numbered) : known().find(named) ?? s.labels.find(numbered);
+      if (!gone) return { status: 422, body: { message: "label does not exist" } };
+      found.labels = found.labels.filter(l => l.id !== gone.id);
+      return { status: 204, body: null };
+    }
+    if (method === "POST") for (const one of body.labels.map(id => known().find(l => l.id === id))) {
+      const scope = l => l.exclusive ? l.name.slice(0, l.name.lastIndexOf("/")) : null;
+      found.labels = [...found.labels.filter(l => !one.exclusive || scope(l) !== scope(one)), one];
+    }
+    return { body: rest.endsWith("/labels") ? found.labels : found };
+  };
+  app.exec = async (cmd, args) => {
+    s.ran.push(cmd === "tea" ? `tea ${args[0]}` : `${cmd} ${args[0]}`);
+    const ok = (stdout, stderr = "") => ({ code: 0, stdout, stderr });
+    if (cmd === "git") return ok(Object.entries(remotes).map(([name, url]) => `${name}\t${url} (fetch)\n${name}\t${url} (push)`).join("\n"));
+    if (cmd === "gh") return ok("https://github.com/me/mirror");
+    if (!s.logins) throw new Error("tea: program not found");
+    if (args[0] === "logins") return ok(JSON.stringify(s.logins));
+    assert.equal(args[0], "api");
+    // Without `--login`, tea sends the token of its environment, or of its default login, to that one's server.
+    assert.ok(s.logins.some(l => l.name === args[args.indexOf("--login") + 1]) && args.includes("--login"), "each request names its login");
+    if (s.down) return { code: 1, stdout: "", stderr: s.down };
+    s.asked.push(args.at(-1));
+    const x = args.indexOf("-X"), d = args.indexOf("--data");
+    const { status = 200, body, total } = answer(x < 0 ? "GET" : args[x + 1], args.at(-1), d < 0 ? null : JSON.parse(args[d + 1]));
+    return ok(body === null ? "" : JSON.stringify(body), `HTTP/2.0 ${status} Any\nContent-Type: application/json\n${total === undefined ? "" : `X-Total-Count: ${total}\n`}\n`);
+  };
+  return s;
+}
+const names = i => i.labels.map(l => l.name);
+
+test("a repository is Forgejo's when its main remote is on a server that tea is signed in to", async () => {
+  for (const url of ["https://git.example.com/me/a.git", "https://robin@git.example.com/ME/A/", "git@git.example.com:me/a.git", "ssh://git@git.example.com:2222/me/a.git", "robin@git.example.com:/me/a"]) {
+    const s = server({ remotes: { origin: url } });
+    assert.deepEqual(await repoOf("/a", null, yes), { repo: REPO, error: null, forge: "Forgejo" }, url);
+    assert.ok(!s.ran.includes("gh repo"), "gh isn't asked");
+  }
+  // A server with a port, under a path, and with SSH on another host.
+  const port = login("work", "http://git.example.com:3000/forge", { ssh_host: "ssh.example.com" });
+  for (const url of ["http://git.example.com:3000/forge/me/a.git", "git@ssh.example.com:me/a.git"]) {
+    server({ remotes: { origin: url }, logins: [port] });
+    assert.equal((await repoOf("/a", null, yes)).repo, "forgejo:git.example.com:3000/me/a", url);
+  }
+  // `gh` would take a repository with any remote on GitHub, also a mirror.
+  server({ remotes: { github: "https://github.com/me/mirror", origin: "https://git.example.com/me/a" } });
+  assert.equal((await repoOf("/a", null, yes)).repo, REPO);
+  // A fork's issues are in the repository it came from, when that one is a remote too.
+  const fork = { remotes: { origin: "https://git.example.com/me/a" }, repo: { parent: { full_name: "them/a" } } };
+  server(fork);
+  assert.equal((await repoOf("/a", null, yes)).repo, REPO);
+  server({ ...fork, remotes: { ...fork.remotes, upstream: "git@git.example.com:them/a.git" } });
+  assert.equal((await repoOf("/a", null, yes)).repo, "forgejo:git.example.com/them/a");
+});
+
+test("any other repository is gh's, and no server gets a request that tea has no login for", async () => {
+  const there = { repo: "me/mirror", error: null, forge: "GitHub" };
+  for (const [how, state, want] of [
+    ["on GitHub", { remotes: { origin: "git@github.com:me/mirror.git" } }, ["git remote", "gh repo"]],
+    ["on GitHub, without an origin", { remotes: { work: "https://git.example.com/me/a", github: "https://github.com/me/mirror" } }, ["git remote", "gh repo"]],
+    ["without a remote", { remotes: {} }, ["git remote", "gh repo"]],
+    ["on another server", { remotes: { origin: "https://github.example.com/me/a" } }, ["git remote", "tea logins", "gh repo"]],
+    ["on a host that only ends the same", { remotes: { origin: "https://evil-git.example.com/me/a" } }, ["git remote", "tea logins", "gh repo"]],
+    ["on another port of the server", { remotes: { origin: "https://git.example.com:8443/me/a" } }, ["git remote", "tea logins", "gh repo"]],
+    ["without tea", { logins: null }, ["git remote", "tea logins", "gh repo"]],
+    ["on a Gitea server", { software: "gitea" }, ["git remote", "tea logins", "tea api", "tea api", "gh repo"]],
+  ]) {
+    const s = server(state);
+    assert.deepEqual([await repoOf("/a", null, yes), s.ran], [there, want], how);
+  }
+});
+
+test("a repository that the login can't see is not looked for on GitHub, and says why", async () => {
+  server({ repo: { full_name: "me/other" } });
+  const found = await repoOf("/a", null, yes);
+  assert.deepEqual([found.repo, found.forge, isDenied(found.error)], [null, "Forgejo", true]);
+  server({ down: "Error: request failed: dial tcp: no such host" });
+  const down = await repoOf("/a", null, yes);
+  assert.deepEqual([down.repo, isDenied(down.error)], [null, false], "out of reach says nothing about access");
+  assert.match(down.error, /no such host/);
+});
+
+test("the lookup asks before each step whether to go on", async () => {
+  for (const [state, ran] of [[{}, ["git remote"]], [{}, ["git remote", "tea logins"]], [{ logins: [] }, ["git remote", "tea logins"]], [{ software: "gitea" }, ["git remote", "tea logins", "tea api", "tea api"]]]) {
+    const s = server(state);
+    assert.equal(await repoOf("/a", null, () => s.ran.length < ran.length), null);
+    assert.deepEqual(s.ran, ran);
+  }
+});
+
+test("with two logins for a server, the default one is used", async () => {
+  const s = server({ logins: [login("old", "https://git.example.com"), login("main", "https://git.example.com", { default: "true" })] }), run = app.exec, used = new Set();
+  app.exec = (cmd, args) => { if (args.includes("--login")) used.add(args[args.indexOf("--login") + 1]); return run(cmd, args); };
+  await repoOf("/a", null, yes);
+  await fetchIssues(REPO, "/a", null);
+  assert.deepEqual([[...used], s.writes], [["main"], []]);
+});
+
+test("the open issues are read in pages as long as the server gives, at most 500", async () => {
+  const many = n => Array.from({ length: n }, (_, k) => issue(k + 1));
+  for (const [most, count, want] of [[50, 120, 120], [30, 70, 70], [50, 812, 500], [30, 812, 500], [50, 0, 0]]) {
+    server({ most, issues: many(count) });
+    const read = await fetchIssues(REPO, "/a", null);
+    assert.deepEqual([read.issues.length, new Set(read.issues.map(i => i.number)).size, read.total], [want, want, count], `${count} issues, ${most} a page`);
+  }
+  // Out of sight, before the first page or after it: nothing more runs.
+  let s = server({ issues: many(120) });
+  assert.equal(await fetchIssues(REPO, "/a", null, () => false), null);
+  assert.deepEqual(s.asked, []);
+  s = server({ issues: many(120) });
+  assert.equal(await fetchIssues(REPO, "/a", null, () => !s.asked.length), null);
+  assert.deepEqual(s.asked.filter(a => /\/issues\?/.test(a)).map(a => /page=(\d+)$/.exec(a)[1]), ["1"]);
+});
+
+test("an issue is read as one from GitHub is", async () => {
+  server({ issues: [issue(7, { title: "Fix it", body: "\r\nOne\r\n", comments: 3, assignees: [{ login: "robin" }], labels: [label(1, "Priority/High"), label(2, "Kind/Bug"), label(3, "Status/Blocked")] })] });
+  const { issues: [i] } = await fetchIssues(REPO, "/a", null);
+  assert.deepEqual([i.number, i.title, i.body, i.url, i.author, i.comments, i.assignees], [7, "Fix it", "One", "https://git.example.com/me/a/issues/7", "noor", 3, ["robin"]]);
+  assert.deepEqual([i.priority, i.types, data.isBlocked(i), i.labels[0].color], [1, ["Bug"], true, "#aaaaaa"]);
+  assert.deepEqual([i.blockedBy, i.blocking, i.parent, i.sub, i.pulls], [[], [], null, null, []]);
+  assert.match(forAgent(REPO, i), /^Forgejo issue git\.example\.com\/me\/a#7: Fix it\n/);
+});
+
+test("the author of an issue is an outsider unless the repository's people are known to include them", async () => {
+  server({ members: ["noor"], issues: [issue(1), issue(2, { user: { login: "stranger" } }), issue(3, { user: null })] });
+  const read = async () => (await fetchIssues(REPO, "/a", null)).issues.map(i => [i.author, i.outsider]);
+  assert.deepEqual(await read(), [["noor", false], ["stranger", true], [null, true]]);
+  // Older than the repository, an issue was imported, and a server may name whoever ran the import as its author.
+  server({ members: ["noor"], repo: { created_at: "2026-02-01T12:00:00Z" }, issues: [issue(1), issue(2, { created_at: "2026-02-01T13:00:00Z" })] });
+  assert.deepEqual(await read(), [[null, true], ["noor", false]]);
+});
+
+test("the labels offered are the repository's and its organization's, one of a name and none that is archived", async () => {
+  const labels = [...Array.from({ length: 60 }, (_, k) => label(k + 1, `l${k}`)), label(70, "bug"), label(71, "old", { is_archived: true })];
+  server({ labels, org: [label(80, "bug", { color: "bbbbbb" }), label(81, "P1")] });
+  const all = await listLabels(REPO, "/a", null);
+  assert.deepEqual([all.length, all.filter(l => l.name === "bug").map(l => l.color), all.some(l => l.name === "old"), all.at(-1).name], [62, ["#aaaaaa"], false, "P1"]);
+  assert.equal((await fetchIssues(REPO, "/a", null)).ranked, true, "the organization's priority labels count");
+  // The repository of a person has no organization, and a login may not be allowed to read one's labels.
+  for (const state of [{ org: null }, { org: [], refuse: /orgs/ }]) {
+    server({ labels: [label(1, "bug")], ...state });
+    assert.deepEqual((await listLabels(REPO, "/a", null)).map(l => l.name), ["bug"]);
+  }
+  server({ refuse: /repos\/me\/a\/labels/ });
+  await assert.rejects(listLabels(REPO, "/a", null), /required scope.*HTTP 403/);
+});
+
+test("a priority replaces the issue's other one, also where the server already took that one away", async () => {
+  for (const exclusive of [false, true]) {
+    const levels = [label(1, "Priority/High", { exclusive }), label(2, "Priority/Low", { exclusive })], bug = label(3, "bug");
+    const s = server({ labels: [...levels, bug], issues: [issue(7, { labels: [levels[0], bug] })] });
+    assert.deepEqual(await setPriority(REPO, 7, 3, false, "/a", null), { name: "Priority/Low", color: "#aaaaaa" });
+    assert.deepEqual(names(s.issues[0]).sort(), ["Priority/Low", "bug"], `exclusive: ${exclusive}`);
+    assert.equal(await setPriority(REPO, 7, null, false, "/a", null), null);
+    assert.deepEqual(names(s.issues[0]), ["bug"]);
+  }
+});
+
+test("a label is made only after a yes, and never a second one of the same name", async () => {
+  const s = server({ labels: [label(1, "bug")], issues: [issue(7)] });
+  assert.deepEqual(await setPriority(REPO, 7, 1, false, "/a", null), { missing: "priority:P1" });
+  assert.deepEqual(s.writes, [], "asked first, nothing written");
+  assert.deepEqual(await setPriority(REPO, 7, 1, true, "/a", null), { name: "priority:P1", color: "#d93f0b" });
+  assert.deepEqual([names(s.issues[0]), s.labels.length], [["priority:P1"], 2]);
+  // Made by someone else since the panel read the list.
+  assert.equal((await createLabel(REPO, { name: "bug" }, "/a", null)).color, "#aaaaaa");
+  assert.equal(s.labels.length, 2);
+  await assert.rejects(addListed(REPO, 7, "renamed since", "/a", null), /“renamed since” is no longer in this repository/);
+  assert.deepEqual(names(s.issues[0]), ["priority:P1"]);
+});
+
+test("labels are added and removed whatever their names and whoever's they are, on an old server and a new one", async () => {
+  for (const old of [true, false]) {
+    const same = [label(1, "a/b c"), label(2, "2048"), label(3, "2048")];
+    const s = server({ old, labels: same, org: [label(9, "Priority/High")], issues: [issue(7, { labels: [same[1], same[2]] })] });
+    await addLabel(REPO, 7, "a/b c", "/a", null);
+    await addPriority(REPO, 7, "Priority/High", "/a", null);
+    assert.deepEqual(names(s.issues[0]), ["2048", "2048", "a/b c", "Priority/High"]);
+    await removeLabel(REPO, 7, "Priority/High", "/a", null);
+    await removeLabel(REPO, 7, "a/b c", "/a", null);
+    assert.deepEqual(names(s.issues[0]), ["2048", "2048"], `old: ${old}`);
+    s.writes.length = 0;
+    await removeLabel(REPO, 7, "a/b c", "/a", null);
+    assert.deepEqual(s.writes, [], "one that is gone already needs no write");
+  }
+});
+
+test("a write to a repository that was renamed since changes nothing, and says so", async () => {
+  const bug = label(1, "bug"), P1 = label(2, "P1");
+  const s = server({ moved: true, labels: [bug, P1], issues: [issue(7, { labels: [bug] })] });
+  for (const write of [() => addLabel(REPO, 7, "P1", "/a", null), () => createLabel(REPO, { name: "new" }, "/a", null), () => editIssue(REPO, 7, { title: "New" }, { title: "t7", body: "" }, "/a", null)]) {
+    await assert.rejects(write, /Nothing was changed/);
+  }
+  await assert.rejects(removeLabel(REPO, 7, "bug", "/a", null), /HTTP 404/);
+  assert.deepEqual([names(s.issues[0]), s.issues[0].title, s.labels.length], [["bug"], "t7", 2]);
+});
+
+test("a title and description are saved only over what editing started from", async () => {
+  const s = server({ issues: [issue(7, { title: "Old", body: "One\r\ntwo\n" })] });
+  await editIssue(REPO, 7, { title: "“New” {owner}\n@x" }, { title: "Old", body: "One\ntwo" }, "/a", null);
+  assert.deepEqual(s.writes, [["PATCH issues/7", { title: "“New” {owner}\n@x" }]], "only what changed is written");
+  await assert.rejects(editIssue(REPO, 7, { body: "Mine" }, { title: "Old", body: "One\ntwo" }, "/a", null), /changed on Forgejo after you started editing/);
+  assert.equal(s.writes.length, 1);
+});
+
+test("a refused request says why, though tea ends as if it had worked", async () => {
+  const s = server({ labels: [label(1, "bug")], issues: [issue(7)], refuse: /POST/ });
+  await assert.rejects(addLabel(REPO, 7, "bug", "/a", null), /required scope.*HTTP 403/);
+  s.issues = [];
+  await assert.rejects(removeLabel(REPO, 7, "bug", "/a", null), e => isDenied(e.message));
+  // A login that is gone is no access; a server out of reach is a passing error.
+  s.logins = [];
+  await assert.rejects(fetchIssues(REPO, "/a", null), e => /tea login add/.test(e.message) && isDenied(e.message));
+  server({ down: "Error: request failed: dial tcp: connection refused" });
+  await assert.rejects(fetchIssues(REPO, "/a", null), e => /connection refused/.test(e.message) && !isDenied(e.message));
+});
+
+test("a repository is named as people write it, with its service beside it", () => {
+  assert.deepEqual([forgeName(REPO), repoName(REPO)], ["Forgejo", "git.example.com/me/a"]);
+  for (const repo of ["me/a", "git.example.com/me/a"]) assert.deepEqual([forgeName(repo), repoName(repo)], ["GitHub", repo]);
+});
+
+// The panel in a checkout of the stand-in's repository. `says()` draws it and lists its texts.
+async function panel(state) {
+  const p = await open({ host: "git.example.com" }), run = app.exec, s = server(state), there = app.exec;
+  app.exec = (cmd, args, o) => cmd === "tea" || args[0] === "remote" ? there(cmd, args, o) : run(cmd, args, o);
+  p.panel.refresh(p.cx, true);
+  await settle();
+  return { ...p, s, says: async () => { app.texts = []; await p.draw(); return app.texts.splice(0); } };
+}
+
+test("the panel shows and changes the issues of a Forgejo repository, and names Forgejo", async () => {
+  const bug = label(1, "bug"), P1 = label(2, "P1");
+  const { panel: it, cx, s, says } = await panel({ labels: [bug, P1], issues: [issue(7, { labels: [bug] })] });
+  assert.deepEqual([it.repo, it.issues.map(i => i.number), it.error], [REPO, [7], null]);
+  assert.ok((await says()).includes("git.example.com/me/a"));
+  it.expand(7, cx); await settle();
+  assert.ok((await says()).every(t => !t.includes("forgejo:") && !t.includes("GitHub")));
+  it.toggleLabel(it.issues[0], { name: "bug", color: "#aaaaaa" }, cx); await settle();
+  assert.deepEqual([names(s.issues[0]), it.issues[0].names], [[], []]);
+  it.issueMenu({ id: "p" }, it.issues[0]);
+  assert.ok(menu.rows(app.commands.at(-1)[1].props.menu).some(r => r.label === "Open on Forgejo"));
+});
+
+test("a server without a login says how to add one, for either service", async () => {
+  const p = await open(), run = app.exec;
+  app.exec = (cmd, args, o) => args[0] === "repo" ? { code: 1, stdout: "", stderr: "none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`" } : run(cmd, args, o);
+  p.panel.refresh(p.cx, true); await settle();
+  assert.match(p.panel.error, /gh auth login.*tea login add/);
+  assert.doesNotMatch(p.panel.error, /no remote/);
+});
+
+test("the mod writes nothing to Forgejo but an issue's labels, title and body, and a new label", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("forgejo.js", import.meta.url), "utf8");
+  const writes = [...source.matchAll(/\.write\("([A-Z]+)", `\$\{at\.base\}([^`]*)`/g)].map(m => `${m[1]} ${m[2]}`);
+  assert.deepEqual(writes.sort(), ["DELETE /issues/${number}/labels/${encodeURIComponent(by)}", "PATCH /issues/${number}", "POST /issues/${number}/labels", "POST /labels"]);
+  assert.equal(source.match(/\.write\(/g).length, 4, "no other write");
+  assert.equal(source.match(/"-X"/g).length, 1, "and no other way to write");
+});
