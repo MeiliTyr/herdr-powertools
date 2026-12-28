@@ -126,20 +126,24 @@ export async function createLabel(repo, { name, color, description = "" }, root,
 }
 
 // Leave an issue that has the labels `now` with one priority label, `name`, or with none (null).
-// GitHub takes names that differ only in case for the same label.
+// GitHub takes names that differ only in case for the same label. The answer is the issue's labels
+// after it where the service says them, as Forgejo does when one is added, else undefined.
 async function onlyPriority(repo, number, name, now, root, on) {
   const same = x => x.toLowerCase() === name?.toLowerCase();
-  if (name !== null && !now.some(same)) await addLabel(repo, number, name, root, on);
-  for (const other of now.filter(x => isPriority(x) && !same(x))) await removeLabel(repo, number, other, root, on);
+  const others = now.filter(x => isPriority(x) && !same(x));
+  const added = name !== null && !now.some(same) ? await addLabel(repo, number, name, root, on) : undefined;
+  for (const other of others) await removeLabel(repo, number, other, root, on);
+  return added?.filter(l => !others.includes(l.name));
 }
 
-// Give an issue a priority label the repository has, as its only one.
+// Give an issue a priority label the repository has, as its only one. It answers as onlyPriority() does.
 export async function addPriority(repo, number, name, root, on) {
-  await onlyPriority(repo, number, name, await labelsOf(repo, number, root, on), root, on);
+  return onlyPriority(repo, number, name, await labelsOf(repo, number, root, on), root, on);
 }
 
 // Make `priority` (0-3, or null for none) the issue's only priority label, and return that
-// label ({ name, color }) or null. It is the repository's own label for the level; only a
+// label ({ name, color }, and with `labels` the issue's labels after it where the service says
+// them) or null. It is the repository's own label for the level; only a
 // repository with no priority labels at all gets `priority:P<n>` made, and that only with `create`:
 // without it nothing is written and the answer is { missing: the label's name }. The issue's labels
 // are read again first, so a label someone added since the panel last read it is kept.
@@ -155,8 +159,8 @@ export async function setPriority(repo, number, priority, create, root, on) {
     if (!want && !create) return { missing: PRIORITY_LABELS[priority].name };
     want ??= await createLabel(repo, PRIORITY_LABELS[priority], root, on);
   }
-  await onlyPriority(repo, number, want?.name ?? null, now, root, on);
-  return want && { name: want.name, color: want.color };
+  const labels = await onlyPriority(repo, number, want?.name ?? null, now, root, on);
+  return want && { name: want.name, color: want.color, ...(labels && { labels }) };
 }
 
 // An issue's description as the panel keeps it: blank lines around it go, but not the indent of

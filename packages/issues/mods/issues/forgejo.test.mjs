@@ -262,7 +262,7 @@ test("a priority replaces the issue's other one, also where the server already t
   for (const exclusive of [false, true]) {
     const levels = [label(1, "Priority/High", { exclusive }), label(2, "Priority/Low", { exclusive })], bug = label(3, "bug");
     const s = server({ labels: [...levels, bug], issues: [issue(7, { labels: [levels[0], bug] })] });
-    assert.deepEqual(await setPriority(REPO, 7, 3, false, "/a", null), { name: "Priority/Low", color: "#aaaaaa" });
+    assert.deepEqual(await setPriority(REPO, 7, 3, false, "/a", null), { name: "Priority/Low", color: "#aaaaaa", labels: [{ name: "bug", color: "#aaaaaa" }, { name: "Priority/Low", color: "#aaaaaa" }] });
     assert.deepEqual(names(s.issues[0]).sort(), ["Priority/Low", "bug"], `exclusive: ${exclusive}`);
     assert.equal(await setPriority(REPO, 7, null, false, "/a", null), null);
     assert.deepEqual(names(s.issues[0]), ["bug"]);
@@ -273,7 +273,7 @@ test("a label is made only after a yes, and never a second one of the same name"
   const s = server({ labels: [label(1, "bug")], issues: [issue(7)] });
   assert.deepEqual(await setPriority(REPO, 7, 1, false, "/a", null), { missing: "priority:P1" });
   assert.deepEqual(s.writes, [], "asked first, nothing written");
-  assert.deepEqual(await setPriority(REPO, 7, 1, true, "/a", null), { name: "priority:P1", color: "#d93f0b" });
+  assert.deepEqual(await setPriority(REPO, 7, 1, true, "/a", null), { name: "priority:P1", color: "#d93f0b", labels: [{ name: "priority:P1", color: "#d93f0b" }] });
   assert.deepEqual([names(s.issues[0]), s.labels.length], [["priority:P1"], 2]);
   // Made by someone else since the panel read the list.
   assert.equal((await createLabel(REPO, { name: "bug" }, "/a", null)).color, "#aaaaaa");
@@ -362,6 +362,18 @@ test("an exclusive label shows without the one it replaced, also before the next
   app.visible = false;   // the change is finished, and the read after it waits
   await settle();
   assert.deepEqual([names(s.issues[0]), it.issues[0].names, it.issues[0].labels[1]], [["bug", "Status/Done"], ["bug", "Status/Done"], { name: "Status/Done", color: "#aaaaaa" }]);
+});
+
+test("a priority shows without an exclusive label it replaced that is no priority to the panel", async () => {
+  const none = label(1, "Priority/None", { exclusive: true }), high = label(2, "Priority/High", { exclusive: true }), bug = label(3, "bug");
+  // Set with the row of priorities, or typed in the picker when someone made the label since the list was read.
+  for (const [how, set] of [["set", (it, cx) => it.setPriority(it.issues[0], 1, cx)], ["typed", (it, cx) => it.newLabel(it.issues[0], "Priority/High", cx)]]) {
+    const { panel: it, cx, s } = await panel({ labels: [none, high, bug], issues: [issue(7, { labels: [bug, none] })] });
+    set(it, cx);
+    app.visible = false;   // the change is finished, and the read after it waits
+    await settle();
+    assert.deepEqual([names(s.issues[0]), it.issues[0].names, it.issues[0].priority], [["bug", "Priority/High"], ["bug", "Priority/High"], 1], how);
+  }
 });
 
 test("a card's labels stop being read once the panel is hidden, and are read when it shows", async () => {

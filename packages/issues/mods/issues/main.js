@@ -715,17 +715,16 @@ export default class Issues extends View {
 
   setPriority(i, priority, cx, create = false) {
     if (priority === i.priority) return;
-    this.write(i.number, "priority", cx, (repo, root, on) => setPriority(repo, i.number, priority, create, root, on), (label, repo, on) => {
-      if (label?.missing) {
-        if (this.visited(repo, on)) this.asking = { number: i.number, name: label.missing, why: "It has no priority labels yet.", yes: cx => this.setPriority(i, priority, cx, true) };
+    this.write(i.number, "priority", cx, (repo, root, on) => setPriority(repo, i.number, priority, create, root, on), (set, repo, on) => {
+      if (set?.missing) {
+        if (this.visited(repo, on)) this.asking = { number: i.number, name: set.missing, why: "It has no priority labels yet.", yes: cx => this.setPriority(i, priority, cx, true) };
         return false;
       }
       // A label made just now: the levels offered are those the repository has from now on.
-      const known = this.repoLabels.get(source(repo, on));
+      const known = this.repoLabels.get(source(repo, on)), label = set && { name: set.name, color: set.color };
       if (label && Array.isArray(known) && !known.some(l => l.name === label.name)) known.push(label);
       this.patch(repo, on, i.number, x => {
-        const labels = x.labels.filter(l => !isPriority(l.name));
-        if (label) labels.unshift(label);
+        const labels = set?.labels ?? [...(label ? [label] : []), ...x.labels.filter(l => !isPriority(l.name))];
         return { labels, names: labels.map(l => l.name) };
       });
     });
@@ -831,11 +830,11 @@ export default class Issues extends View {
       const known = this.repoLabels.get(source(repo, on));
       if (Array.isArray(known) && !known.some(l => l.name.toLowerCase() === name.toLowerCase())) known.push(made);
       // A priority takes the place of the issue's other one.
-      await (isPriority(name) ? addPriority : addLabel)(repo, i.number, name, root, on);
-      return made;
-    }, (made, repo, on) => {
+      const now = await (isPriority(name) ? addPriority : addLabel)(repo, i.number, name, root, on);
+      return { made, now };
+    }, ({ made, now }, repo, on) => {
       this.patch(repo, on, i.number, x => {
-        const labels = [...x.labels.filter(l => !isPriority(name) || !isPriority(l.name)), { name, color: made.color }];
+        const labels = now ?? [...x.labels.filter(l => !isPriority(name) || !isPriority(l.name)), { name, color: made.color }];
         return { labels, names: labels.map(l => l.name) };
       });
       if (this.visited(repo, on) && this.picking?.number === i.number) { this.picking.filter.set_value(""); this.picking.text = ""; }
