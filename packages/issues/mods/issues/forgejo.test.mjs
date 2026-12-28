@@ -19,11 +19,11 @@ const login = (name, url, more = {}) => ({ name, url, ssh_host: url.replace(/^ht
 // status to stderr, and the server gives at most `most` entries a page and takes an exclusive label's place.
 // `old` is a server that removes a label by its number only; a new one looks for the name first, then for
 // the number among the repository's own labels. `moved` is one where the repository was renamed since: its
-// redirect turns a write into a read. `ran` lists the programs run, `asked` the requests, and `writes` each
-// write as "METHOD path" with its body.
+// redirect turns a write into a read. `ran` lists the programs run, `asked` the requests, `used` the logins
+// they named, and `writes` each write as "METHOD path" with its body.
 function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logins = [login("work", "https://git.example.com")], software = "forgejo", most = 50,
   repo = {}, labels = [], org = null, members = ["noor"], issues = [], down = null, refuse = null, old = false, moved = false } = {}) {
-  const s = { ran: [], asked: [], writes: [], labels, org, issues, down, refuse, logins, moved };
+  const s = { ran: [], asked: [], used: new Set(), writes: [], labels, org, issues, down, refuse, logins, moved };
   const known = () => [...s.labels, ...(Array.isArray(s.org) ? s.org : [])];
   const at = { full_name: "me/a", created_at: "2026-01-01T00:00:00Z", parent: null, ...repo };
   const page = (list, query) => {
@@ -70,7 +70,9 @@ function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logi
     if (args[0] === "logins") return ok(JSON.stringify(s.logins));
     assert.equal(args[0], "api");
     // Without `--login`, tea sends the token of its environment, or of its default login, to that one's server.
-    assert.ok(s.logins.some(l => l.name === args[args.indexOf("--login") + 1]) && args.includes("--login"), "each request names its login");
+    const as = args[args.indexOf("--login") + 1];
+    assert.ok(s.logins.some(l => l.name === as) && args.includes("--login"), "each request names its login");
+    s.used.add(as);
     if (s.down) return { code: 1, stdout: "", stderr: s.down };
     s.asked.push(args.at(-1));
     const x = args.indexOf("-X"), d = args.indexOf("--data");
@@ -91,7 +93,7 @@ test("a repository is Forgejo's when its main remote is on a server that tea is 
   const port = login("work", "http://git.example.com:3000/forge", { ssh_host: "ssh.example.com" });
   for (const url of ["http://git.example.com:3000/forge/me/a.git", "git@ssh.example.com:me/a.git"]) {
     server({ remotes: { origin: url }, logins: [port] });
-    assert.equal((await repoOf("/a", null, yes)).repo, "forgejo:git.example.com:3000/me/a", url);
+    assert.equal((await repoOf("/a", null, yes)).repo, "forgejo:git.example.com:3000/forge/me/a", url);
   }
   // `gh` would take a repository with any remote on GitHub, also a mirror.
   server({ remotes: { github: "https://github.com/me/mirror", origin: "https://git.example.com/me/a" } });
@@ -140,11 +142,28 @@ test("the lookup asks before each step whether to go on", async () => {
 });
 
 test("with two logins for a server, the default one is used", async () => {
-  const s = server({ logins: [login("old", "https://git.example.com"), login("main", "https://git.example.com", { default: "true" })] }), run = app.exec, used = new Set();
-  app.exec = (cmd, args) => { if (args.includes("--login")) used.add(args[args.indexOf("--login") + 1]); return run(cmd, args); };
+  const s = server({ logins: [login("old", "https://git.example.com"), login("main", "https://git.example.com", { default: "true" })] });
   await repoOf("/a", null, yes);
   await fetchIssues(REPO, "/a", null);
-  assert.deepEqual([[...used], s.writes], [["main"], []]);
+  assert.deepEqual([[...s.used], s.writes], [["main"], []]);
+});
+
+test("of two servers in folders of one host, the one in the remote's address is read and written", async () => {
+  const logins = [login("one", "https://git.example.com/one", { default: "true" }), login("two", "https://git.example.com/two/")];
+  for (const [url, name] of [
+    ["https://git.example.com/one/me/a.git", "one"],
+    ["https://git.example.com/two/me/a.git", "two"],
+    ["git@git.example.com:me/a.git", "one"],   // over SSH the address doesn't say: the default login's
+  ]) {
+    const s = server({ remotes: { origin: url }, logins, issues: [issue(7, { title: "Old" })] });
+    const { repo } = await repoOf("/a", null, yes);
+    assert.equal(repo, `forgejo:git.example.com/${name}/me/a`, url);
+    await fetchIssues(repo, "/a", null);
+    await editIssue(repo, 7, { title: "New" }, { title: "Old", body: "" }, "/a", null);
+    assert.deepEqual([[...s.used], s.issues[0].title], [[name], "New"], url);
+  }
+  server({ remotes: { origin: "https://git.example.com/me/a.git" }, logins });
+  assert.equal((await repoOf("/a", null, yes)).forge, "GitHub", "in neither folder");
 });
 
 test("the open issues are read in pages as long as the server gives, at most 500", async () => {

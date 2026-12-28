@@ -16,17 +16,25 @@ const MOVED = "Nothing was changed: the repository has another name now. Refresh
 export const is = repo => Boolean(repo?.startsWith(MARK));
 export const repoName = repo => repo.slice(MARK.length);
 
-// A web address's host, with its port when that isn't the usual one: a server's name in this mod.
-const web = address => /^https?:\/\/(?:[^@/]*@)?([^/]+)/i.exec(address)?.[1].toLowerCase().replace(/:(?:80|443)$/, "") ?? null;
-const bare = host => host?.replace(/:\d+$/, "").toLowerCase();
+// A web address without its protocol, login and usual port. A login's is its server's name in this mod, with
+// the folder it is in, if any: one host can have several servers.
+function web(address) {
+  const [, host, folder] = /^https?:\/\/(?:[^@/]*@)?([^/]+)(.*?)\/*$/i.exec(address) ?? [];
+  return host ? host.toLowerCase().replace(/:(?:80|443)$/, "") + folder : null;
+}
+const hostOf = server => server?.replace(/[:/].*$/, "").toLowerCase();
 
-// Where a remote's address points: { host, ssh, path: "owner/name" }, or null for one that is not on
-// a server. The path's last two parts count: a server can be in a folder of its host.
+// Where a remote's address points: { server, host, path: "owner/name" }, or null for one that is not on a
+// server. An address for SSH says only the host: `server` is null.
 function place(address) {
-  const host = web(address);
-  const ssh = host ? null : /^(?:ssh|git):\/\/(?:[^@/]*@)?([\w.-]+)(?::\d+)?(\/.+)$/i.exec(address) ?? /^(?:[^@/:]+@)?([\w.-]{2,}):(?!\/\/)(.+)$/.exec(address);
-  const path = /([^/:]+\/[^/]+?)(?:\.git)?\/*$/.exec(ssh ? ssh[2] : host ? address.replace(/^https?:\/\/[^/]+/i, "") : "")?.[1];
-  return path ? { host: host ?? ssh[1].toLowerCase(), ssh: !host, path } : null;
+  const at = web(address);
+  if (at) {
+    const [, server, path] = /^(.+)\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(at) ?? [];
+    return path ? { server, host: hostOf(server), path } : null;
+  }
+  const ssh = /^(?:ssh|git):\/\/(?:[^@/]*@)?([\w.-]+)(?::\d+)?(\/.+)$/i.exec(address) ?? /^(?:[^@/:]+@)?([\w.-]{2,}):(?!\/\/)(.+)$/.exec(address);
+  const path = /([^/:]+\/[^/]+?)(?:\.git)?\/*$/.exec(ssh?.[2] ?? "")?.[1];
+  return path ? { server: null, host: ssh[1].toLowerCase(), path } : null;
 }
 
 // The logins `tea` has on a machine: [{ name, url, ssh_host, default: "true" or "false" }], the default
@@ -87,7 +95,7 @@ export async function repoOf(root, on, go) {
   if (!main?.path || main.host === "github.com") return elsewhere;
   if (!go()) return null;
   const known = await logins(root, on);
-  const of = (login, at) => at.ssh ? [bare(login.ssh_host), bare(web(login.url))].includes(at.host) : web(login.url) === at.host;
+  const of = (login, at) => at.server ? web(login.url) === at.server : [hostOf(login.ssh_host), hostOf(web(login.url))].includes(at.host);
   const login = known.find(l => of(l, main));
   if (!login) return elsewhere;
   if (!go()) return null;
@@ -108,9 +116,9 @@ export async function repoOf(root, on, go) {
 
 // The server of a repository as repoOf() writes it, with what the repository's addresses start with.
 async function connect(repo, root, on) {
-  const [, host, owner, name] = /^([^/]+)\/([^/]+)\/([^/]+)$/.exec(repoName(repo));
-  const login = (await logins(root, on)).find(l => web(l.url) === host);
-  if (!login) throw new Error(`tea has no login for ${host}. Add one with \`tea login add\`, then refresh.`);
+  const [, at, owner, name] = /^(.+)\/([^/]+)\/([^/]+)$/.exec(repoName(repo));
+  const login = (await logins(root, on)).find(l => web(l.url) === at);
+  if (!login) throw new Error(`tea has no login for ${at}. Add one with \`tea login add\`, then refresh.`);
   return { ...server(login, root, on), owner, base: `repos/${owner}/${name}` };
 }
 
