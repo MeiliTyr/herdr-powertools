@@ -116,7 +116,8 @@ test("any other repository is gh's, and no server gets a request that tea has no
     ["on a host that only ends the same", { remotes: { origin: "https://evil-git.example.com/me/a" } }, ["git remote", "tea logins", "gh repo"]],
     ["on another port of the server", { remotes: { origin: "https://git.example.com:8443/me/a" } }, ["git remote", "tea logins", "gh repo"]],
     ["without tea", { logins: null }, ["git remote", "tea logins", "gh repo"]],
-    ["on a Gitea server", { software: "gitea" }, ["git remote", "tea logins", "tea api", "tea api", "gh repo"]],
+    ["on a Gitea server", { software: "gitea" }, ["git remote", "tea logins", "tea api", "gh repo"]],
+    ["on a Gitea server, out of the login's sight", { software: "gitea", repo: { full_name: "me/other" } }, ["git remote", "tea logins", "tea api", "gh repo"]],
   ]) {
     const s = server(state);
     assert.deepEqual([await repoOf("/a", null, yes), s.ran], [there, want], how);
@@ -134,7 +135,7 @@ test("a repository that the login can't see is not looked for on GitHub, and say
 });
 
 test("the lookup asks before each step whether to go on", async () => {
-  for (const [state, ran] of [[{}, ["git remote"]], [{}, ["git remote", "tea logins"]], [{ logins: [] }, ["git remote", "tea logins"]], [{ software: "gitea" }, ["git remote", "tea logins", "tea api", "tea api"]]]) {
+  for (const [state, ran] of [[{}, ["git remote"]], [{}, ["git remote", "tea logins"]], [{ logins: [] }, ["git remote", "tea logins"]], [{}, ["git remote", "tea logins", "tea api"]], [{ software: "gitea" }, ["git remote", "tea logins", "tea api"]]]) {
     const s = server(state);
     assert.equal(await repoOf("/a", null, () => s.ran.length < ran.length), null);
     assert.deepEqual(s.ran, ran);

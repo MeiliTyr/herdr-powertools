@@ -104,11 +104,10 @@ export async function repoOf(root, on, go) {
   const { ask } = server(login, root, on);
   try {
     // Gitea has no such address. It answers much as Forgejo does, but nobody has tried this mod with it.
-    const [forgejo, { body: found }] = await Promise.all([
-      ask("/api/forgejo/v1/version").then(() => true, e => { if (e.status === 404) return false; throw e; }),
-      ask(`repos/${main.path}`),
-    ]);
+    const forgejo = await ask("/api/forgejo/v1/version").then(() => true, e => { if (e.status === 404) return false; throw e; });
     if (!forgejo) return elsewhere;
+    if (!go()) return null;
+    const { body: found } = await ask(`repos/${main.path}`);
     // A fork's issues are in the repository it came from, when that one is a remote too, as with `gh`.
     const parent = found.parent?.full_name;
     const from = parent && all.some(m => m.path?.toLowerCase() === parent.toLowerCase() && of(login, m)) ? parent : found.full_name;
