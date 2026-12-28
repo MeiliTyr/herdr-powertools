@@ -1,6 +1,7 @@
 // A Forgejo server's issues, in the shape and with the functions hub.js has for GitHub, read with
-// `tea` (its own logins) on the repository's machine. The only writes, all through write(), are an
-// issue's labels, its title and body, and a label the repository lacks. What they mean is data.js's.
+// `tea` (its own logins) on the repository's machine, or on this computer when that one has no login for
+// the server. The only writes, all through write(), are an issue's labels, its title and body, and a label
+// the repository lacks. What they mean is data.js's.
 //
 // Only a server `tea` has a login for is asked, and each request names that login: without it, `tea`
 // sends the token in its environment, or of its default login.
@@ -47,8 +48,18 @@ async function logins(root, on) {
   } catch { return []; }
 }
 
-// Requests to the server of a login: ask() reads, all() reads every page of a list, and write() changes.
-function server(login, root, on) {
+// The login that `fits` a repository, and where its `tea` is: { login, root, on }. The repository's machine
+// comes first, then this computer, where the repository's folder isn't. `login` is undefined when neither has
+// one. `go()` is asked in between: once it says no, the answer is null.
+async function loginFor(fits, root, on, go = () => true) {
+  const login = (await logins(root, on)).find(fits);
+  if (login || !on) return { login, root, on };
+  return go() ? { login: (await logins(undefined, null)).find(fits), root: undefined, on: null } : null;
+}
+
+// Requests to the server of a login, as loginFor() found it: ask() reads, all() reads every page of a list,
+// and write() changes.
+function server({ login, root, on }) {
   async function ask(endpoint, change = []) {
     const r = await exec("tea", ["api", "--login", login.name, "--include", ...change, endpoint], { cwd: root, on, timeout: TIMEOUT });
     // `tea` ends with 0 whatever the server answers; the answer's status and headers are on stderr.
@@ -96,21 +107,22 @@ export async function repoOf(root, on, go) {
   const main = all.find(m => m.name === "origin") ?? (all.some(m => m.host === "github.com") ? null : all[0]);
   if (!main?.path || main.host === "github.com") return elsewhere;
   if (!go()) return null;
-  const known = await logins(root, on);
   const of = (login, at) => at.server ? web(login.url) === at.server : [hostOf(login.ssh_host), hostOf(web(login.url))].includes(at.host);
-  const login = known.find(l => of(l, main));
+  const found = await loginFor(l => of(l, main), root, on, go);
+  if (!found) return null;
+  const { login } = found;
   if (!login) return elsewhere;
   if (!go()) return null;
-  const { ask } = server(login, root, on);
+  const { ask } = server(found);
   try {
     // Gitea has no such address. It answers much as Forgejo does, but nobody has tried this mod with it.
     const forgejo = await ask("/api/forgejo/v1/version").then(() => true, e => { if (e.status === 404) return false; throw e; });
     if (!forgejo) return elsewhere;
     if (!go()) return null;
-    const { body: found } = await ask(`repos/${main.path}`);
+    const { body: here } = await ask(`repos/${main.path}`);
     // A fork's issues are in the repository it came from, when that one is a remote too, as with `gh`.
-    const parent = found.parent?.full_name;
-    const from = parent && all.some(m => m.path?.toLowerCase() === parent.toLowerCase() && of(login, m)) ? parent : found.full_name;
+    const parent = here.parent?.full_name;
+    const from = parent && all.some(m => m.path?.toLowerCase() === parent.toLowerCase() && of(login, m)) ? parent : here.full_name;
     return { repo: `${MARK}${web(login.url)}/${from}`, error: null };
   } catch (e) { return { repo: null, error: e.message }; }
 }
@@ -118,9 +130,9 @@ export async function repoOf(root, on, go) {
 // The server of a repository as repoOf() writes it, with what the repository's addresses start with.
 async function connect(repo, root, on) {
   const [, at, owner, name] = /^(.+)\/([^/]+)\/([^/]+)$/.exec(repoName(repo));
-  const login = (await logins(root, on)).find(l => web(l.url) === at);
-  if (!login) throw new Error(`tea has no login for ${at}. Add one with \`tea login add\`, then refresh.`);
-  return { ...server(login, root, on), owner, base: `repos/${owner}/${name}` };
+  const found = await loginFor(l => web(l.url) === at, root, on);
+  if (!found.login) throw new Error(`tea has no login for ${at}. Add one with \`tea login add\`, then refresh.`);
+  return { ...server(found), owner, base: `repos/${owner}/${name}` };
 }
 
 // The open issues as GitHub would answer them (the last changed, at most 500), how many there are in all

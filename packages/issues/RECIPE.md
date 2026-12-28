@@ -20,7 +20,7 @@ Read while the panel is on screen and Herdr is the active app: every five minute
 
 ## Built from
 
-Install `mods/issues/` and give it a block with `{ "mod": "issues" }`, as a child of the Files/Changes stack in a personal layout. It needs a signed-in `gh` on the machine holding the project, or for a Forgejo server `tea` 0.13 or later with a login for it. The agents come from `knownAgents()`, a tab from `tab.new` with the issue's text as the last argument of `argv`, and a worktree from Herdr's own `worktree` mod, opened as a dialog with `{ space, folder, branch, tab, argv }`. The menu is the mod itself opened as a popup with `{ menu }` in its props. What it chooses goes back to the panel through shared `issues.request`. In the full layout the block is optional: **Issues** in Power Tools Settings → Features shows and hides it.
+Install `mods/issues/` and give it a block with `{ "mod": "issues" }`, as a child of the Files/Changes stack in a personal layout. It needs a signed-in `gh` on the machine holding the project, or for a Forgejo server `tea` 0.13 or later with a login for it, on that machine or else on this computer. The agents come from `knownAgents()`, a tab from `tab.new` with the issue's text as the last argument of `argv`, and a worktree from Herdr's own `worktree` mod, opened as a dialog with `{ space, folder, branch, tab, argv }`. The menu is the mod itself opened as a popup with `{ menu }` in its props. What it chooses goes back to the panel through shared `issues.request`. In the full layout the block is optional: **Issues** in Power Tools Settings → Features shows and hides it.
 
 ## Watch out
 

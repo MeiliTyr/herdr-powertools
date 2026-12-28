@@ -19,11 +19,12 @@ const login = (name, url, more = {}) => ({ name, url, ssh_host: url.replace(/^ht
 // status to stderr, and the server gives at most `most` entries a page and takes an exclusive label's place.
 // `old` is a server that removes a label by its number only; a new one looks for the name first, then for
 // the number among the repository's own labels. `moved` is one where the repository was renamed since: its
-// redirect turns a write into a read. `ran` lists the programs run, `asked` the requests, `used` the logins
-// they named, and `writes` each write as "METHOD path" with its body.
+// redirect turns a write into a read. `logins` are this computer's, and `away` those of other machines by
+// name. `ran` lists the programs run, `at` the machine and folder of each, `asked` the requests, `used` the
+// logins they named, and `writes` each write as "METHOD path" with its body.
 function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logins = [login("work", "https://git.example.com")], software = "forgejo", most = 50,
-  repo = {}, labels = [], org = null, members = ["noor"], issues = [], down = null, refuse = null, old = false, moved = false } = {}) {
-  const s = { ran: [], asked: [], used: new Set(), writes: [], labels, org, issues, down, refuse, logins, moved };
+  repo = {}, labels = [], org = null, members = ["noor"], issues = [], down = null, refuse = null, old = false, moved = false, away = {} } = {}) {
+  const s = { ran: [], at: [], asked: [], used: new Set(), writes: [], labels, org, issues, down, refuse, logins, moved };
   const known = () => [...s.labels, ...(Array.isArray(s.org) ? s.org : [])];
   const at = { full_name: "me/a", created_at: "2026-01-01T00:00:00Z", parent: null, ...repo };
   const page = (list, query) => {
@@ -61,17 +62,19 @@ function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logi
     }
     return { body: rest.endsWith("/labels") ? found.labels : found };
   };
-  app.exec = async (cmd, args) => {
+  app.exec = async (cmd, args, { cwd, on } = {}) => {
     s.ran.push(cmd === "tea" ? `tea ${args[0]}` : `${cmd} ${args[0]}`);
+    s.at.push(`${on ?? "here"}:${cwd ?? "~"}`);
     const ok = (stdout, stderr = "") => ({ code: 0, stdout, stderr });
     if (cmd === "git") return ok(Object.entries(remotes).map(([name, url]) => `${name}\t${url} (fetch)\n${name}\t${url} (push)`).join("\n"));
     if (cmd === "gh") return ok("https://github.com/me/mirror");
-    if (!s.logins) throw new Error("tea: program not found");
-    if (args[0] === "logins") return ok(JSON.stringify(s.logins));
+    const has = on ? away[on] : s.logins;
+    if (!has) throw new Error("tea: program not found");
+    if (args[0] === "logins") return ok(JSON.stringify(has));
     assert.equal(args[0], "api");
     // Without `--login`, tea sends the token of its environment, or of its default login, to that one's server.
     const as = args[args.indexOf("--login") + 1];
-    assert.ok(s.logins.some(l => l.name === as) && args.includes("--login"), "each request names its login");
+    assert.ok(has.some(l => l.name === as) && args.includes("--login"), "each request names its login");
     s.used.add(as);
     if (s.down) return { code: 1, stdout: "", stderr: s.down };
     s.asked.push(args.at(-1));
@@ -165,6 +168,35 @@ test("of two servers in folders of one host, the one in the remote's address is 
   }
   server({ remotes: { origin: "https://git.example.com/me/a.git" }, logins });
   assert.equal((await repoOf("/a", null, yes)).forge, "GitHub", "in neither folder");
+});
+
+test("a project on another machine is read with that machine's login, else with this computer's", async () => {
+  const mine = [login("mine", "https://git.example.com")], other = login("other", "https://forge.example.org");
+  for (const [how, away, used, where] of [
+    ["its own login", { far: [other, login("theirs", "https://git.example.com")] }, "theirs", "far:/a"],
+    ["no tea", {}, "mine", "here:~"],
+    ["a login for another server only", { far: [other] }, "mine", "here:~"],
+  ]) {
+    const s = server({ logins: mine, away, issues: [issue(7, { title: "Old" })] });
+    assert.equal((await repoOf("/a", "far", yes)).repo, REPO, how);
+    await fetchIssues(REPO, "/a", "far");
+    await editIssue(REPO, 7, { title: "New" }, { title: "Old", body: "" }, "/a", "far");
+    // The project's folder is not on this computer, so what runs here can't start in it.
+    const api = s.at.filter((_, k) => s.ran[k] === "tea api");
+    assert.deepEqual([[...s.used], [...new Set(api)], s.issues[0].title], [[used], [where], "New"], how);
+    assert.equal(s.at[s.ran.indexOf("git remote")], "far:/a", how);
+  }
+  // On this computer there is no second place to look, and without a login in either it is gh's.
+  let s = server({ logins: [other] });
+  assert.equal((await repoOf("/a", null, yes)).forge, "GitHub");
+  assert.deepEqual(s.ran, ["git remote", "tea logins", "gh repo"]);
+  s = server({ logins: [other] });
+  assert.equal((await repoOf("/a", "far", yes)).forge, "GitHub");
+  assert.deepEqual([s.ran, s.at], [["git remote", "tea logins", "tea logins", "gh repo"], ["far:/a", "far:/a", "here:~", "far:/a"]]);
+  // Out of sight after the machine's answer: this computer isn't asked.
+  s = server({ logins: mine });
+  assert.equal(await repoOf("/a", "far", () => s.ran.length < 2), null);
+  assert.deepEqual(s.ran, ["git remote", "tea logins"]);
 });
 
 test("the open issues are read in pages as long as the server gives, at most 500", async () => {
