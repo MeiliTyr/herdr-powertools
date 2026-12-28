@@ -31,7 +31,7 @@ The open issues of the project you are in, on GitHub or a Forgejo server, in the
 
 ## Forgejo
 
-A repository on a Forgejo server, such as Codeberg or one of your own, works as one on GitHub does. Install [`tea`](https://gitea.com/gitea/tea) 0.13 or later on the machine that holds the project, and log in to the server with `tea login add`. `tea` is made for Gitea and works with Forgejo too. Then refresh the panel.
+A repository on a Forgejo server, such as Codeberg or one of your own, works as one on GitHub does. Install [`tea`](https://gitea.com/gitea/tea) 0.13 or later on the machine that holds the project, and log in to the server with `tea login add`. `tea` is made for Gitea and works with Forgejo too. If you make the token yourself, it needs `read:user` for the login, `read:repository` and `write:issue`, and `read:organization` for the organization's labels. Then refresh the panel.
 
 - **Which service:** the server of `origin` decides. A repository that also has a remote on GitHub, such as a mirror, shows the issues of `origin`. Without an `origin`, GitHub goes first.
 - **Only a server `tea` has a login for is asked,** and always with that login: a token never goes to another host that a clone happens to name. With two logins for one server, the default one is used.
