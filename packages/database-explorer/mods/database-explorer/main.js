@@ -212,6 +212,7 @@ export default class Explorer extends View {
 
   load(space, cx) {
     this.space = space.id;
+    this.machine = space.machine;
     // Not `key`: a field hides the method of that name, and then no key works in the panel.
     this.storedAs = "connections:" + space.id;
     this.saved = JSON.parse(localStorage.getItem(this.storedAs) || "[]");
@@ -235,7 +236,7 @@ export default class Explorer extends View {
     const looking = (this.looking = {});
     cx.notify();
     cx.spawn(async (cx) => {
-      const found = await discover(folders, home()).catch(() => []);
+      const found = await discover(folders, home(), space.machine).catch(() => []);
       if (current !== this.discovery || looking !== this.looking) return;
       this.looking = null;
       // The open connection stays the same object, so it stays open.
@@ -276,6 +277,7 @@ export default class Explorer extends View {
 
   edit(c = { Engine: "mysql", Source: "Host", Port: 3306 }, saved = null) {
     if (shared("names.hidden")) return;
+    if (!saved && this.machine) c = { ...c, Machine: this.machine };
     this.form = { ...c };
     this.editing = saved;
     this.error = null;
@@ -585,7 +587,7 @@ export default class Explorer extends View {
           }),
         ),
       )
-      .child(div().text_size(11.5).text_color(t.dim).child("On this computer, 127.0.0.1" + from))
+      .child(div().text_size(11.5).text_color(t.dim).child("On " + (c.Machine || "this computer") + ", 127.0.0.1" + from))
       .child(named(0))
       .child(h_flex().gap(6).child(named(1).flex_1()).child(named(2).flex_none().w(84)))
       .child(named(3))
@@ -779,10 +781,8 @@ export default class Explorer extends View {
           // empty() sets its quiet buttons 7 px out, so that their words stand under the text.
           actions: [button("open-features", "Open Features…", openFeatures, { kind: "secondary" }).mx(7)],
         })
-      : !space || space.machine
-        ? empty("Local spaces only", "Databases are browsed on this computer. Select a space that lives here.", {
-            start,
-          })
+      : !space
+        ? empty("No space selected", "Select a space to browse its databases.", { start })
         : null;
     if (this.viewer) {
       this.title(cx);
@@ -861,7 +861,10 @@ export default class Explorer extends View {
                 spin: Boolean(this.looking),
               }),
               icon("host", ICON("add-server"), "Add a server…", () => this.edit()),
-              icon("file", ICON("add-file"), "Open a SQLite file…", (cx) => this.pick(cx)),
+              // Herdr's file picker shows this computer's files only.
+              ...(space.machine
+                ? []
+                : [icon("file", ICON("add-file"), "Open a SQLite file…", (cx) => this.pick(cx))]),
             ],
       ),
     );
@@ -879,14 +882,16 @@ export default class Explorer extends View {
         empty(
           "No databases yet",
           [
-            "Browse this space's local databases and run SQL in a pane beside the terminals.",
+            "Browse this space's databases and run SQL in a pane beside the terminals.",
             "A running DDEV or Docker Compose database of this folder shows up here by itself.",
           ],
           {
             start: true,
             actions: [
               button("add-host", "Add a server…", () => this.edit(), { icon: ICON("add-server") }),
-              button("add-file", "Open a SQLite file…", (cx) => this.pick(cx), { icon: ICON("add-file") }),
+              ...(space.machine
+                ? []
+                : [button("add-file", "Open a SQLite file…", (cx) => this.pick(cx), { icon: ICON("add-file") })]),
             ],
           },
         ),

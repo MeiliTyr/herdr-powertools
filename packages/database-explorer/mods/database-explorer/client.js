@@ -10,7 +10,9 @@ export async function request(payload, task = {}) {
     throw Error("Install herdr-db on PATH. See Database Explorer setup in the Power Tools docs.");
   }
   if (!path) throw Error("Couldn't create database request");
-  const text = JSON.stringify(payload);
+  // An older helper ignores Machine and would ask this computer's port. It refuses this action.
+  const machine = payload.Conn?.Machine;
+  const text = JSON.stringify(machine ? { ...payload, Action: "machine:" + payload.Action } : payload);
   let result;
   try {
     await writeTextFile(path, text, null);
@@ -34,6 +36,7 @@ export async function request(payload, task = {}) {
   } finally {
     task.path = null;
   }
+  if (machine && result.Error === "unknown action") throw Error("Rebuild herdr-db to use databases on another machine");
   if (result.Error) throw Error(result.Error);
   return result;
 }
@@ -63,9 +66,11 @@ function containerRow(line) {
   return [root, project, name, published(ports?.["3306/tcp"]), published(ports?.["5432/tcp"]), image];
 }
 
-// `folders`: where the space's terminals are (spaceFolders() in model.js).
-export async function discover(folders, home) {
+// `folders`: where the space's terminals are (spaceFolders() in model.js). `machine`: the
+// space's, when it is not this computer. Docker is asked there, and its own home folder counts.
+export async function discover(folders, home, machine) {
   if (!folders.length) return [];
+  const on = machine ? { on: machine } : {};
   const labels = ["com.ddev.approot", "com.docker.compose.project.working_dir"];
   const format = [
     ...labels.map((l) => '{{json (index .Config.Labels "' + l + '")}}'),
@@ -73,17 +78,18 @@ export async function discover(folders, home) {
     "{{json .NetworkSettings.Ports}}",
     "{{json .Config.Image}}",
   ].join("\t");
-  const list = await exec("docker", ["ps", "-q"], { timeout: 4000 });
+  const list = await exec("docker", ["ps", "-q"], { ...on, timeout: 4000 });
   const ids = list.stdout
     .trim()
     .split(/\s+/)
     .filter((id) => /^[a-f0-9]+$/.test(id));
   if (!ids.length) return [];
-  const result = await exec("docker", ["inspect", "--format", format, ...ids], { timeout: 5000 });
+  const result = await exec("docker", ["inspect", "--format", format, ...ids], { ...on, timeout: 5000 });
+  if (machine) home = (await exec("sh", ["-c", 'printf %s "$HOME"'], { ...on, timeout: 4000 })).stdout;
   // Only consult the Linux mount table when /mnt could affect the match.
   let mounts = null;
   if (folders.some((f) => f.startsWith("/mnt/"))) {
-    const info = await readTextFile("/proc/self/mountinfo").catch(() => null);
+    const info = await readTextFile("/proc/self/mountinfo", on).catch(() => null);
     if (info) {
       mounts = new Set(
         info
@@ -95,5 +101,6 @@ export async function discover(folders, home) {
       );
     }
   }
-  return connections(folders, result.stdout.trimEnd().split("\n").map(containerRow), home, mounts);
+  const found = connections(folders, result.stdout.trimEnd().split("\n").map(containerRow), home, mounts);
+  return machine ? found.map((c) => ({ ...c, Machine: machine })) : found;
 }

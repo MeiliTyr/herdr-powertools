@@ -14,14 +14,14 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 	"github.com/zalando/go-keyring"
 	_ "modernc.org/sqlite"
 )
 
 type Connection struct {
-	Engine, Database, User, Source, Secret string
-	Port                                   int
+	Engine, Database, User, Source, Secret, Machine string
+	Port                                            int
 }
 type Request struct {
 	Conn                                               Connection
@@ -74,6 +74,16 @@ func (c Connection) open(write bool) (*sql.DB, error) {
 	switch c.Engine {
 	case "postgres":
 		u := url.URL{Scheme: "postgres", Host: addr, User: url.UserPassword(c.User, pass), Path: "/" + c.Database, RawQuery: "sslmode=disable&connect_timeout=4"}
+		if c.Machine != "" {
+			// It covers the ssh login too, which gives up first and says why.
+			u.RawQuery = "sslmode=disable&connect_timeout=10"
+			driver, err := pq.NewConnector(u.String())
+			if err != nil {
+				return nil, err
+			}
+			driver.Dialer(c)
+			return sql.OpenDB(driver), nil
+		}
 		return sql.Open("postgres", u.String())
 	case "mysql", "mariadb":
 		cfg := mysql.NewConfig()
@@ -82,6 +92,9 @@ func (c Connection) open(write bool) (*sql.DB, error) {
 		cfg.User = c.User
 		cfg.Passwd = pass
 		cfg.DBName = c.Database
+		if c.Machine != "" {
+			cfg.DialFunc = c.dialMySQL
+		}
 		driver, err := mysql.NewConnector(cfg)
 		if err != nil {
 			return nil, err
@@ -169,6 +182,16 @@ func secret(q Request) (Result, error) {
 	return Result{Deleted: err == nil}, err
 }
 
+// The mod marks each action on a connection with a Machine, so that a helper which does not
+// know the field refuses the action and never asks this computer's port instead.
+func answer(ctx context.Context, q Request) (Result, error) {
+	q.Action = strings.TrimPrefix(q.Action, "machine:")
+	if q.Action == "save" || q.Action == "forget" {
+		return secret(q)
+	}
+	return execute(ctx, q)
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "new" {
 		d, err := os.MkdirTemp("", "herdr-db-")
@@ -215,11 +238,7 @@ func main() {
 	var q Request
 	var r Result
 	if err = json.Unmarshal(b, &q); err == nil {
-		if q.Action == "save" || q.Action == "forget" {
-			r, err = secret(q)
-		} else {
-			r, err = execute(ctx, q)
-		}
+		r, err = answer(ctx, q)
 	}
 	if err != nil {
 		r = Result{Error: err.Error()}

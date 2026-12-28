@@ -1,0 +1,187 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// This test binary, linked as "ssh" on PATH, stands in for the ssh client.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "ssh" {
+		os.Exit(standInSSH())
+	}
+	os.Exit(m.Run())
+}
+
+func standInSSH() int {
+	if err := os.WriteFile(os.Getenv("SSH_TEST_ARGS"), []byte(strings.Join(os.Args[1:], "\n")), 0o600); err != nil {
+		panic(err)
+	}
+	if said := os.Getenv("SSH_TEST_SAYS"); said != "" {
+		fmt.Fprint(os.Stderr, said)
+		return 255
+	}
+	conn, err := net.Dial("tcp", os.Getenv("SSH_TEST_SERVER"))
+	if err != nil {
+		panic(err)
+	}
+	input := make(chan struct{})
+	go func() {
+		io.Copy(conn, os.Stdin)
+		close(input)
+	}()
+	io.Copy(os.Stdout, conn)
+	os.Stdout.Close()
+	// The real client also waits for the end of its input here.
+	<-input
+	return 255
+}
+
+func listen(t *testing.T, serve func(net.Conn)) (string, int) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			serve(conn)
+			conn.Close()
+		}
+	}()
+	return l.Addr().String(), l.Addr().(*net.TCPAddr).Port
+}
+
+// Each server refuses the login with its own name, so an answer proves the whole way there and back.
+var refusals = map[string]func(net.Conn){
+	"postgres": func(conn net.Conn) {
+		size := make([]byte, 4)
+		if _, err := io.ReadFull(conn, size); err != nil {
+			return
+		}
+		io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(size))-4)
+		body := "SFATAL\x00C28000\x00Mthis is the server on the other machine\x00\x00"
+		conn.Write(append(binary.BigEndian.AppendUint32([]byte("E"), uint32(len(body)+4)), body...))
+	},
+	"mysql": func(conn net.Conn) {
+		body := "\xff\x10\x04this is the server on the other machine"
+		conn.Write(append([]byte{byte(len(body)), 0, 0, 0}, body...))
+	},
+}
+
+// Puts the stand-in on PATH and returns the file with the arguments it got.
+func useStandInSSH(t *testing.T) string {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(self, filepath.Join(dir, "ssh")); err != nil {
+		t.Fatal(err)
+	}
+	args := filepath.Join(dir, "args")
+	t.Setenv("PATH", dir)
+	t.Setenv("SSH_TEST_ARGS", args)
+	return args
+}
+
+func TestOtherMachine(t *testing.T) {
+	args := useStandInSSH(t)
+	for engine, refuse := range refusals {
+		_, port := listen(t, func(net.Conn) { t.Errorf("%s: connected to this computer's port", engine) })
+		ask := func() string {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, err := answer(ctx, Request{Action: "machine:tables", Conn: Connection{Engine: engine, Database: "books", User: "alice", Port: port, Machine: "server-1"}})
+			if err == nil {
+				t.Fatalf("%s: no error", engine)
+			}
+			return err.Error()
+		}
+
+		server, _ := listen(t, refuse)
+		t.Setenv("SSH_TEST_SERVER", server)
+		t.Setenv("SSH_TEST_SAYS", "")
+		if got := ask(); !strings.Contains(got, "this is the server on the other machine") {
+			t.Errorf("%s: %s", engine, got)
+		}
+		b, err := os.ReadFile(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Split(string(b), "\n")
+		if want := []string{"-W", fmt.Sprintf("127.0.0.1:%d", port), "--", "server-1"}; !slices.Equal(got[len(got)-4:], want) {
+			t.Errorf("%s: ssh got %q", engine, got)
+		}
+		for _, option := range []string{"BatchMode=yes", "ControlMaster=no"} {
+			if !slices.Contains(got, option) {
+				t.Errorf("%s: ssh got no %s", engine, option)
+			}
+		}
+
+		t.Setenv("SSH_TEST_SAYS", "channel 0: open failed: connect failed: Connection refused\r\nstdio forwarding failed\r\n")
+		if got := ask(); !strings.Contains(got, "server-1") || !strings.Contains(got, "Connection refused, stdio forwarding failed") {
+			t.Errorf("%s: %s", engine, got)
+		}
+	}
+}
+
+func sshEnds(t *testing.T, conn *tunnel) {
+	select {
+	case <-conn.ended:
+	case <-time.After(time.Second):
+		t.Fatal("ssh is still running")
+	}
+}
+
+// ssh keeps waiting for input after the server has closed the connection.
+func TestOtherMachineCloses(t *testing.T) {
+	useStandInSSH(t)
+	server, _ := listen(t, func(net.Conn) {})
+	t.Setenv("SSH_TEST_SERVER", server)
+	conn, err := dialMachine(context.Background(), "server-1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("got %v", err)
+	}
+	sshEnds(t, conn)
+}
+
+// The server is still busy with the statement and keeps the connection open.
+func TestCancelEndsSSH(t *testing.T) {
+	useStandInSSH(t)
+	done := make(chan struct{})
+	defer close(done)
+	server, _ := listen(t, func(conn net.Conn) {
+		conn.Write([]byte("x"))
+		<-done
+	})
+	t.Setenv("SSH_TEST_SERVER", server)
+	ctx, cancel := context.WithCancel(context.Background())
+	conn, err := dialMachine(ctx, "server-1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	conn.Close()
+	sshEnds(t, conn)
+}

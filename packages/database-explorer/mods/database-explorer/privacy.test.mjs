@@ -438,6 +438,42 @@ test("discovery distinguishes a Linux mount with a space in its name from an ord
   );
 });
 
+test("discovery asks Docker on the space's machine and takes that machine's home folder", async () => {
+  // A project in the home folder itself is too wide to match: which home counts shows in the answer.
+  for (const [machine, there, found] of [
+    ["server-1", "/home/me", 1],
+    ["server-1", "/srv/shop", 0],
+    [undefined, null, 0],
+  ]) {
+    const asked = new Set();
+    const { discover } = load("client", "discover", {
+      async exec(program, [op], { on }) {
+        asked.add(on);
+        if (program === "sh") return { stdout: there };
+        return { stdout: op === "ps" ? "abc" : dockerRow("/srv/shop", { "3306/tcp": [binding("3306")] }) };
+      },
+    });
+    const result = await discover(["/srv/shop"], "/srv/shop", machine);
+    assert.deepEqual([...asked], [machine]);
+    assert.deepEqual(Array.from(result, (c) => c.Machine), Array(found).fill(machine));
+  }
+});
+
+test("a helper that does not know machines refuses a request for one", async () => {
+  for (const [Machine, Action, error] of [
+    [undefined, "tables", /^Error: unknown action$/],
+    ["server-1", "machine:tables", /^Error: Rebuild herdr-db/],
+  ]) {
+    let sent;
+    const { request } = load("client", "request", {
+      exec: async (_, [arg]) => ({ stdout: arg === "new" ? "request" : JSON.stringify({ Error: "unknown action" }) }),
+      writeTextFile: async (_, text) => void (sent = JSON.parse(text)),
+    });
+    await assert.rejects(request({ Action: "tables", Conn: { ...Conn, Machine } }), error);
+    assert.equal(sent.Action, Action);
+  }
+});
+
 test("the pane is named once, when it has no name, and a name someone gave it stays", async () => {
   for (const name of [null, "Shop data", "Databases"]) {
     const ran = [];
@@ -1058,6 +1094,29 @@ test("the keys work on the connections that were read from the store, through th
   assert.deepEqual(asked, [panel.saved[0], panel.saved[0]]);
   it.press("escape");
   assert.deepEqual(it.ran(), [["pane.focus", { pane: "shell" }]]);
+});
+
+test("a server added in a space on another machine is that machine's, and SQLite files stay on this computer", async () => {
+  for (const machine of [undefined, "server-1"]) {
+    const jobs = [];
+    const looked = [];
+    const space = { id: "s", folder: "/srv/shop", tabs: [], machine };
+    const it = panelList({
+      localStorage: { getItem: () => null, setItem() {} },
+      discover: async (_folders, _home, on) => (looked.push(on), []),
+      home: () => "/home/me",
+      spaces: () => [space],
+    });
+    Object.assign(it.cx, { async sleep() {}, timer: { after() {} }, spawn: (fn) => void jobs.push(fn(it.cx)) });
+    it.panel.load(space, it.cx);
+    await Promise.all(jobs);
+    assert.deepEqual(looked, [machine]);
+    it.draw();
+    assert.equal("file" in it.icons, !machine);
+    it.icons.host();
+    assert.equal(it.panel.form.Machine, machine);
+    assert.equal("Machine" in it.panel.form, Boolean(machine), "a local connection has no new field");
+  }
 });
 
 test("no field of a class has the name of one of its methods, which it would hide", () => {
