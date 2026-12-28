@@ -52,10 +52,18 @@ async function logins(root, on) {
 // comes first, then this computer, where the repository's folder isn't. `login` is undefined when neither has
 // one. `go()` is asked in between: once it says no, the answer is null.
 async function loginFor(fits, root, on, go = () => true) {
-  const login = (await logins(root, on)).find(fits);
-  if (login || !on) return { login, root, on };
-  return go() ? { login: (await logins(undefined, null)).find(fits), root: undefined, on: null } : null;
+  const there = await loginAt(fits, root, on);
+  if (there.login || !on) return there;
+  return go() ? loginAt(fits, undefined, null) : null;
 }
+const loginAt = async (fits, root, on) => ({ login: (await logins(root, on)).find(fits), root, on });
+
+// The login a server is read with, by the repository's machine and the server: { name, on }. An issue is
+// changed with the login that read it, also when the machine stops answering or gets a login of its own in
+// between: another account may see and write other things. Only repoOf() looks for another.
+const chosen = new Map();
+const chosenKey = (server, on) => `${on ?? ""} ${server}`;
+const choose = (server, on, found) => chosen.set(chosenKey(server, on), { name: found.login.name, on: found.on });
 
 // Requests to the server of a login, as loginFor() found it: ask() reads, all() reads every page of a list,
 // and write() changes.
@@ -123,6 +131,7 @@ export async function repoOf(root, on, go) {
     // A fork's issues are in the repository it came from, when that one is a remote too, as with `gh`.
     const parent = here.parent?.full_name;
     const from = parent && all.some(m => m.path?.toLowerCase() === parent.toLowerCase() && of(login, m)) ? parent : here.full_name;
+    choose(web(login.url), on, found);
     return { repo: `${MARK}${web(login.url)}/${from}`, error: null };
   } catch (e) { return { repo: null, error: e.message }; }
 }
@@ -131,9 +140,11 @@ export async function repoOf(root, on, go) {
 // Null once `go()` says no, which only a read asks.
 async function connect(repo, root, on, go = () => true) {
   const [, at, owner, name] = /^(.+)\/([^/]+)\/([^/]+)$/.exec(repoName(repo));
-  const found = await loginFor(l => web(l.url) === at, root, on, go);
+  const fits = l => web(l.url) === at, last = chosen.get(chosenKey(at, on));
+  const found = last ? await loginAt(l => fits(l) && l.name === last.name, on && !last.on ? undefined : root, last.on) : await loginFor(fits, root, on, go);
   if (!found || !go()) return null;
   if (!found.login) throw new Error(`tea has no login for ${at}. Add one with \`tea login add\`, then refresh.`);
+  if (!last) choose(at, on, found);
   return { ...server(found), owner, base: `repos/${owner}/${name}` };
 }
 

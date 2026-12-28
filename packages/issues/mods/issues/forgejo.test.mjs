@@ -146,10 +146,10 @@ test("the lookup asks before each step whether to go on", async () => {
 });
 
 test("with two logins for a server, the default one is used", async () => {
-  const s = server({ logins: [login("old", "https://git.example.com"), login("main", "https://git.example.com", { default: "true" })] });
+  const s = server({ logins: [login("old", "https://git.example.com"), login("work", "https://git.example.com", { default: "true" })] });
   await repoOf("/a", null, yes);
   await fetchIssues(REPO, "/a", null);
-  assert.deepEqual([[...s.used], s.writes], [["main"], []]);
+  assert.deepEqual([[...s.used], s.writes], [["work"], []]);
 });
 
 test("of two servers in folders of one host, the one in the remote's address is read and written", async () => {
@@ -197,11 +197,30 @@ test("a project on another machine is read with that machine's login, else with 
   s = server({ logins: mine });
   assert.equal(await repoOf("/a", "far", () => s.ran.length < 2), null);
   assert.deepEqual(s.ran, ["git remote", "tea logins"]);
-  for (const read of [go => fetchIssues(REPO, "/a", "far", go), go => listLabels(REPO, "/a", "far", go)]) {
-    for (const away of [{}, { far: mine }]) {
+  for (const read of [go => fetchIssues(REPO, "/a", "new", go), go => listLabels(REPO, "/a", "new", go)]) {
+    for (const away of [{}, { new: mine }]) {
       s = server({ logins: mine, away });
-      assert.deepEqual([await read(() => s.ran.length < 1), s.at], [null, ["far:/a"]]);
+      assert.deepEqual([await read(() => s.ran.length < 1), s.at], [null, ["new:/a"]]);
     }
+  }
+});
+
+test("an issue is changed with the login it was read with, until the repository is looked up again", async () => {
+  const [mine, theirs] = ["mine", "theirs"].map(name => [login(name, "https://git.example.com")]);
+  const edit = title => editIssue(REPO, 7, { title }, { title: "Old", body: "" }, "/a", "far");
+  for (const [first, then, used] of [[{ far: theirs }, {}, "theirs"], [{}, { far: theirs }, "mine"]]) {
+    const away = { ...first }, s = server({ logins: mine, away, issues: [issue(7, { title: "Old" })] });
+    await repoOf("/a", "far", yes);
+    await fetchIssues(REPO, "/a", "far");
+    // The machine doesn't answer, or has a login now.
+    delete away.far; Object.assign(away, then);
+    if (used === "theirs") { await assert.rejects(edit("New"), /no login for git\.example\.com/); assert.deepEqual(s.writes, []); }
+    else await edit("New");
+    assert.deepEqual([...s.used], [used]);
+    s.used.clear(); s.issues[0].title = "Old";
+    await repoOf("/a", "far", yes);
+    await edit("New");
+    assert.deepEqual([[...s.used], s.issues[0].title], [[used === "mine" ? "theirs" : "mine"], "New"]);
   }
 });
 
