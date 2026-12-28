@@ -14,8 +14,12 @@ const PAGE = 50;           // the most a server gives at once, unless it is set 
 const MOST = 500;          // issues read, as on GitHub
 const MOVED = "Nothing was changed: the repository has another name now. Refresh, then try again.";
 
+// Names are kept in the store. A version of this mod without Forgejo gives `gh` the third part from the end as
+// the host: `gh` refuses one with MARK, but would ask a host named as the folder. So its slashes are `%2F`.
+const SLASH = "%2F";
+const nameOf = (server, path) => `${MARK}${server.replaceAll("/", SLASH)}/${path}`;
 export const is = repo => Boolean(repo?.startsWith(MARK));
-export const repoName = repo => repo.slice(MARK.length);
+export const repoName = repo => repo.slice(MARK.length).replaceAll(SLASH, "/");
 
 // A web address without its protocol, login and usual port. A login's is its server's name in this mod, with
 // the folder it is in, if any: one host can have several servers.
@@ -132,7 +136,7 @@ export async function repoOf(root, on, go) {
     const parent = here.parent?.full_name;
     const from = parent && all.some(m => m.path?.toLowerCase() === parent.toLowerCase() && of(login, m)) ? parent : here.full_name;
     choose(web(login.url), on, found);
-    return { repo: `${MARK}${web(login.url)}/${from}`, error: null };
+    return { repo: nameOf(web(login.url), from), error: null };
   } catch (e) { return { repo: null, error: e.message }; }
 }
 

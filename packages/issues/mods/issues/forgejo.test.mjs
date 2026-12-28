@@ -96,7 +96,7 @@ test("a repository is Forgejo's when its main remote is on a server that tea is 
   const port = login("work", "http://git.example.com:3000/forge", { ssh_host: "ssh.example.com" });
   for (const url of ["http://git.example.com:3000/forge/me/a.git", "git@ssh.example.com:me/a.git"]) {
     server({ remotes: { origin: url }, logins: [port] });
-    assert.equal((await repoOf("/a", null, yes)).repo, "forgejo:git.example.com:3000/forge/me/a", url);
+    assert.equal((await repoOf("/a", null, yes)).repo, "forgejo:git.example.com:3000%2Fforge/me/a", url);
   }
   // `gh` would take a repository with any remote on GitHub, also a mirror.
   server({ remotes: { github: "https://github.com/me/mirror", origin: "https://git.example.com/me/a" } });
@@ -161,13 +161,23 @@ test("of two servers in folders of one host, the one in the remote's address is 
   ]) {
     const s = server({ remotes: { origin: url }, logins, issues: [issue(7, { title: "Old" })] });
     const { repo } = await repoOf("/a", null, yes);
-    assert.equal(repo, `forgejo:git.example.com/${name}/me/a`, url);
+    assert.equal(repo, `forgejo:git.example.com%2F${name}/me/a`, url);
     await fetchIssues(repo, "/a", null);
     await editIssue(repo, 7, { title: "New" }, { title: "Old", body: "" }, "/a", null);
     assert.deepEqual([[...s.used], s.issues[0].title], [[name], "New"], url);
   }
   server({ remotes: { origin: "https://git.example.com/me/a.git" }, logins });
   assert.equal((await repoOf("/a", null, yes)).forge, "GitHub", "in neither folder");
+});
+
+// A version of the mod without Forgejo gives `gh` the third part from the end of a saved name as the host.
+test("the host in a saved name is one that gh refuses, also for a server in a folder", async () => {
+  for (const address of ["git.example.com", "git.example.com:3000", "git.example.com/forge", "git.example.com:3000/code/forge"]) {
+    server({ remotes: { origin: `https://${address}/me/a.git` }, logins: [login("work", `https://${address}`)] });
+    const { repo } = await repoOf("/a", null, yes);
+    assert.match(repo.split("/").at(-3), /^forgejo:/, address);
+    assert.equal(repoName(repo), `${address}/me/a`, "shown as people write it");
+  }
 });
 
 test("a project on another machine is read with that machine's login, else with this computer's", async () => {
