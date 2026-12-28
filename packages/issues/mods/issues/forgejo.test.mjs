@@ -180,6 +180,10 @@ test("the open issues are read in pages as long as the server gives, at most 500
   s = server({ issues: many(120) });
   assert.equal(await fetchIssues(REPO, "/a", null, () => !s.asked.length), null);
   assert.deepEqual(s.asked.filter(a => /\/issues\?/.test(a)).map(a => /page=(\d+)$/.exec(a)[1]), ["1"]);
+  // The labels are read in pages too, beside the issues.
+  s = server({ labels: Array.from({ length: 60 }, (_, k) => label(k + 1, `l${k}`)) });
+  assert.equal(await fetchIssues(REPO, "/a", null, () => !s.asked.length), null);
+  assert.deepEqual(s.asked.filter(a => /a\/labels\?/.test(a)).map(a => /page=(\d+)$/.exec(a)[1]), ["1"]);
 });
 
 test("an issue is read as one from GitHub is", async () => {

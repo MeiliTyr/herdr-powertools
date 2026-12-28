@@ -65,9 +65,11 @@ function server(login, root, on) {
   return {
     ask,
     // A server can give fewer a page than asked for, so a list ends at its total, or with an empty page.
-    async all(endpoint) {
+    // `go()` is asked before each page after the first: once it says no, the answer is null.
+    async all(endpoint, go) {
       const found = [];
       for (let page = 1; ; page++) {
+        if (page > 1 && !go()) return null;
         const { body, total } = await ask(`${endpoint}?limit=${PAGE}&page=${page}`);
         found.push(...body);
         if (!body.length || found.length >= total) return found;
@@ -129,9 +131,9 @@ export async function readIssues(repo, root, on, go) {
   const at = await connect(repo, root, on);
   if (!go()) return null;
   const page = n => at.ask(`${at.base}/issues?type=issues&state=open&sort=recentupdate&limit=${PAGE}&page=${n}`);
-  const [{ body: here }, first, labels, { body: people }] = await Promise.all([at.ask(at.base), page(1), labelsAt(at), at.ask(`${at.base}/assignees`)]);
+  const [{ body: here }, first, labels, { body: people }] = await Promise.all([at.ask(at.base), page(1), labelsAt(at, go), at.ask(`${at.base}/assignees`)]);
   const size = first.body.length, total = first.total || size, pages = size ? Math.ceil(Math.min(total, MOST) / size) : 1;
-  if (pages > 1 && !go()) return null;
+  if (!labels || (pages > 1 && !go())) return null;
   const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, k) => page(k + 2)));
   // An issue changed between two pages moves to the first: it can come twice.
   const issues = new Map([first, ...rest].flatMap(p => p.body).map(i => [i.number, i]));
@@ -157,9 +159,11 @@ function asGitHub(i, inside, since) {
 
 // The labels an issue of the repository can get, its own before its organization's: [{ id, name, color:
 // "#rrggbb", description }]. Of two with one name the first counts, as the panel knows them by name.
-async function labelsAt(at) {
+// Null once `go()` says no; a change, and a card that needs them, reads them all.
+async function labelsAt(at, go = () => true) {
   const none = e => { if (e.status === 403 || e.status === 404) return []; throw e; };   // no organization, or not for this login
-  const [own, org] = await Promise.all([at.all(`${at.base}/labels`), at.all(`orgs/${at.owner}/labels`).catch(none)]);
+  const [own, org] = await Promise.all([at.all(`${at.base}/labels`, go), at.all(`orgs/${at.owner}/labels`, go).catch(none)]);
+  if (!own || !org) return null;
   const found = new Map();
   for (const { id, name, color, description, is_archived } of [...own, ...org]) {
     if (!is_archived && !found.has(name)) found.set(name, { id, name, color: `#${color}`, description });
