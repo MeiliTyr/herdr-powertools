@@ -184,7 +184,7 @@ func answer(ctx context.Context, q Request) (Result, error) {
 	if q.Action == "save" || q.Action == "forget" {
 		return secret(q)
 	}
-	defer endTunnels()
+	defer watchTunnels(ctx)()
 	return execute(ctx, q)
 }
 

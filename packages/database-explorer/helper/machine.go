@@ -52,6 +52,24 @@ func endTunnels() {
 	tunnels.opened = nil
 }
 
+// A driver waits without end for a server that says nothing more. Herdr stops the helper 5
+// seconds after its timeout, and its ssh would stay. The first 2 are for the driver, which
+// cancels the statement through one more ssh.
+func watchTunnels(ctx context.Context) (end func()) {
+	done := make(chan struct{})
+	context.AfterFunc(ctx, func() {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			endTunnels()
+		}
+	})
+	return func() {
+		close(done)
+		endTunnels()
+	}
+}
+
 func dialMachine(machine string, port int) (*tunnel, error) {
 	// An open master connection is reused, but this one never becomes the master: other
 	// sessions would then end with it.
@@ -143,7 +161,9 @@ func (p postgres) Connect(ctx context.Context) (driver.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		stop = context.AfterFunc(login, func() { t.Close() })
+		if login != nil {
+			stop = context.AfterFunc(login, func() { t.Close() })
+		}
 		return t, nil
 	}))
 	conn, err := connector.Connect(ctx)
@@ -153,8 +173,9 @@ func (p postgres) Connect(ctx context.Context) (driver.Conn, error) {
 		}
 		return nil, ctx.Err()
 	}
-	// The driver dials again to cancel a statement, when the request is already cancelled.
-	login = context.Background()
+	// The driver dials again to cancel, when the request is already cancelled. It does so for a
+	// statement and its transaction at the same time.
+	login = nil
 	return conn, err
 }
 

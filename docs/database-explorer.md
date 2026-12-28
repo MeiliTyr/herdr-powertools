@@ -47,7 +47,7 @@ A connection you add there is listed under **Saved** in every space on that mach
 
 The helper runs on this computer and connects through `ssh`. Nothing has to be installed on the other machine. Passwords stay in this computer's credential store, and neither SQL nor passwords appear in process arguments there. Your SSH configuration has to meet two conditions:
 
-- The machine's name in Herdr is a host that `ssh` knows.
+- The machine's name in Herdr is a host that `ssh` knows, and it leads to that same machine.
 - `ssh` logs in without asking for anything, so use a key from an agent or one without a passphrase. Connect once in a terminal first to accept the host's key.
 
 When the login or the port is refused, the panel shows what `ssh` said. If it says to rebuild `herdr-db`, the helper on this computer is older than this feature: build it again as in [Setup](#setup).

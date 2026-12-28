@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -60,8 +61,10 @@ func listen(t *testing.T, serve func(net.Conn)) (string, int) {
 			if err != nil {
 				return
 			}
-			serve(conn)
-			conn.Close()
+			go func() {
+				serve(conn)
+				conn.Close()
+			}()
 		}
 	}()
 	return l.Addr().String(), l.Addr().(*net.TCPAddr).Port
@@ -191,6 +194,70 @@ func TestCancelDuringLogin(t *testing.T) {
 		case <-gone:
 		case <-time.After(time.Second):
 			t.Errorf("%s: ssh is still running", engine)
+		}
+	}
+}
+
+// PostgreSQL answers the login and some statements, then says nothing more. It leaves the
+// driver's requests to cancel open too.
+func TestCancelSilentServer(t *testing.T) {
+	useStandInSSH(t)
+	for answered := range 2 {
+		var open, cancels atomic.Int32
+		silent := make(chan struct{})
+		server, port := listen(t, func(conn net.Conn) {
+			open.Add(1)
+			defer open.Add(-1)
+			defer io.Copy(io.Discard, conn)
+			header := make([]byte, 8)
+			if _, err := io.ReadFull(conn, header); err != nil {
+				return
+			}
+			if binary.BigEndian.Uint32(header[4:]) == 1234<<16|5678 {
+				cancels.Add(1)
+				return
+			}
+			io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(header))-8)
+			conn.Write([]byte("R\x00\x00\x00\x08\x00\x00\x00\x00Z\x00\x00\x00\x05I"))
+			for range answered {
+				if _, err := io.ReadFull(conn, header[:5]); err != nil {
+					return
+				}
+				io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(header[1:]))-4)
+				conn.Write([]byte("C\x00\x00\x00\x0aBEGIN\x00Z\x00\x00\x00\x05T"))
+			}
+			if _, err := io.ReadFull(conn, header[:1]); err == nil {
+				close(silent)
+			}
+		})
+		t.Setenv("SSH_TEST_SERVER", server)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			<-silent
+			cancel()
+		}()
+		done := make(chan error, 1)
+		go func() {
+			_, err := answer(ctx, Request{Action: "machine:tables", Conn: Connection{Engine: "postgres", Database: "books", User: "alice", Port: port, Machine: "server-1"}})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%d answered: no error", answered)
+			}
+			// The driver sends none while it waits for BEGIN.
+			if answered > 0 && cancels.Load() == 0 {
+				t.Errorf("%d answered: the server got no request to cancel", answered)
+			}
+		// Herdr stops the helper 5 seconds after its timeout.
+		case <-time.After(4 * time.Second):
+			t.Fatalf("%d answered: still waiting", answered)
+		}
+		for wait := time.Now().Add(time.Second); open.Load() > 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(wait) {
+				t.Fatalf("%d answered: %d ssh still running", answered, open.Load())
+			}
 		}
 	}
 }
