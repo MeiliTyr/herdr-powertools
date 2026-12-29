@@ -17,7 +17,7 @@ import {
   spaces,
   theme,
 } from "herdr";
-import { cancel, discover, request } from "./client.js";
+import { cancel, discover, machineNamed, request } from "./client.js";
 import * as C from "./controls.js";
 import * as fieldKeys from "./fieldkeys.js";
 import { List } from "./list.js";
@@ -385,6 +385,8 @@ export default class Explorer extends View {
             if (!task.inFlight) this.settled.add(fresh);
           }
         }
+        // Not in edit(), which cannot wait for Herdr's answer.
+        if (conn.Machine && !conn.MachineID) conn.MachineID = (await machineNamed(conn.Machine)).id;
         // The save has settled, so a delete now finds what it wrote. One that fails is not
         // reported, since the panel shows something else now: its note stays for sweep().
         if (!current()) {

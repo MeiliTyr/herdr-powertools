@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"context"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -70,13 +73,54 @@ func watchTunnels(ctx context.Context) (end func()) {
 	}
 }
 
-func dialMachine(machine string, port int) (*tunnel, error) {
-	// An open master connection is reused, but this one never becomes the master: other
-	// sessions would then end with it.
-	cmd := exec.Command("ssh", "-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ConnectTimeout=8",
-		"-W", fmt.Sprintf("127.0.0.1:%d", port), "--", machine)
+// The name that ssh looks up in the file of known(), and uses when it refuses a host key.
+const hostAlias = "herdr-db-machine"
+
+// The type and the key in a public key file. A line that starts with a marker, such as
+// @cert-authority, or with a pattern of hosts would make ssh trust more than that key.
+var hostKey = regexp.MustCompile(`(?m)^((?:ssh|ecdsa|sk)-[a-z0-9@.-]+) ([A-Za-z0-9+/]+=*)(?:\s|$)`)
+
+// Writes the machine's host keys to a file of their own in the form of known_hosts. The caller
+// removes it.
+func (h Host) known() (string, error) {
+	keys := hostKey.FindAllStringSubmatch(h.Keys, -1)
+	if h.Target == "" || len(keys) == 0 {
+		return "", errors.New("Herdr gave no address or no SSH host key for this machine")
+	}
+	var lines strings.Builder
+	for _, key := range keys {
+		fmt.Fprintln(&lines, hostAlias, key[1], key[2])
+	}
+	file, err := os.CreateTemp("", "herdr-db-hosts-")
+	if err != nil {
+		return "", err
+	}
+	_, err = file.WriteString(lines.String())
+	if err = errors.Join(err, file.Close()); err != nil {
+		os.Remove(file.Name())
+		return "", err
+	}
+	return file.Name(), nil
+}
+
+func dialMachine(c Connection) (*tunnel, error) {
+	known := `KnownHostsFile="` + filepath.ToSlash(c.hostKeys) + `"`
+	args := []string{}
+	for _, option := range []string{
+		"BatchMode=yes", "ConnectTimeout=8",
+		// A quiet configuration would hide why ssh refused.
+		"LogLevel=INFO",
+		// ssh checks no host key when it reuses a connection that is already open.
+		"ControlPath=none",
+		"StrictHostKeyChecking=yes", "HostKeyAlias=" + hostAlias, "User" + known, "Global" + known,
+		// Each of these can accept or learn a key that is not in the file.
+		"KnownHostsCommand=none", "VerifyHostKeyDNS=no", "NoHostAuthenticationForLocalhost=no", "UpdateHostKeys=no",
+	} {
+		args = append(args, "-o", option)
+	}
+	cmd := exec.Command("ssh", append(args, "-W", fmt.Sprintf("127.0.0.1:%d", c.Port), "--", c.target)...)
 	near, far := net.Pipe()
-	t := &tunnel{Conn: near, reader: bufio.NewReader(near), machine: machine, ended: make(chan struct{})}
+	t := &tunnel{Conn: near, reader: bufio.NewReader(near), machine: c.Machine, ended: make(chan struct{})}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -119,7 +163,12 @@ func (t *tunnel) reason(err error) error {
 	default:
 		return err
 	}
-	lines := strings.FieldsFunc(t.said.String(), func(r rune) bool { return r == '\r' || r == '\n' })
+	said := t.said.String()
+	// Not for a jump host on the way, whose key ssh refuses under its own name.
+	if strings.Contains(said, hostAlias) {
+		return fmt.Errorf("another machine answered in place of “%s”: its SSH host key is none of those that Herdr read there, so no password or SQL was sent", t.machine)
+	}
+	lines := strings.FieldsFunc(said, func(r rune) bool { return r == '\r' || r == '\n' })
 	if len(lines) == 0 {
 		return err
 	}
@@ -165,7 +214,7 @@ func (p postgres) Connect(ctx context.Context) (driver.Conn, error) {
 	}
 	login, stop := ctx, func() bool { return true }
 	connector.Dialer(dialer(func() (net.Conn, error) {
-		t, err := dialMachine(p.Machine, p.Port)
+		t, err := dialMachine(p.Connection)
 		if err != nil {
 			return nil, err
 		}
@@ -190,7 +239,7 @@ func (p postgres) Connect(ctx context.Context) (driver.Conn, error) {
 // MySQL's driver hides why a connection ended behind "bad connection". Its server speaks
 // first, so a failure of ssh shows here, before the driver takes over.
 func (c Connection) dialMySQL(ctx context.Context, _, _ string) (net.Conn, error) {
-	t, err := dialMachine(c.Machine, c.Port)
+	t, err := dialMachine(c)
 	if err != nil {
 		return nil, err
 	}

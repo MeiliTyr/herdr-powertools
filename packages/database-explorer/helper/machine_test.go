@@ -33,6 +33,22 @@ func standInSSH() int {
 		fmt.Fprint(os.Stderr, said)
 		return 255
 	}
+	// Like the client, it looks for the key of the machine that answers under the alias, and
+	// opens nothing without it.
+	options := map[string]string{}
+	for _, arg := range os.Args[1:] {
+		if name, value, ok := strings.Cut(arg, "="); ok {
+			options[name] = strings.Trim(value, `"`)
+		}
+	}
+	known, err := os.ReadFile(options["UserKnownHostsFile"])
+	if err != nil {
+		panic(err)
+	}
+	if !slices.Contains(strings.Split(string(known), "\n"), options["HostKeyAlias"]+" "+os.Getenv("SSH_TEST_HOST_KEY")) {
+		fmt.Fprintf(os.Stderr, "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\nHost key for %s has changed and you have requested strict checking.\r\nHost key verification failed.\r\n", options["HostKeyAlias"])
+		return 255
+	}
 	conn, err := net.Dial("tcp", os.Getenv("SSH_TEST_SERVER"))
 	if err != nil {
 		panic(err)
@@ -87,6 +103,9 @@ var refusals = map[string]func(net.Conn){
 	},
 }
 
+// The machine that answers the stand-in, as Herdr knows it.
+var there = Host{Target: "ssh://alice@192.0.2.7:2222", Keys: "ssh-rsa AAAAother root@server-1\nssh-ed25519 AAAAright root@server-1\n"}
+
 // Puts the stand-in on PATH and returns the file with the arguments it got.
 func useStandInSSH(t *testing.T) string {
 	self, err := os.Executable()
@@ -105,6 +124,7 @@ func useStandInSSH(t *testing.T) string {
 	args := filepath.Join(dir, "args")
 	t.Setenv("PATH", dir)
 	t.Setenv("SSH_TEST_ARGS", args)
+	t.Setenv("SSH_TEST_HOST_KEY", "ssh-ed25519 AAAAright")
 	return args
 }
 
@@ -115,7 +135,7 @@ func TestOtherMachine(t *testing.T) {
 		ask := func() string {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, err := answer(ctx, Request{Action: "machine:tables", Conn: Connection{Engine: engine, Database: "books", User: "alice", Port: port, Machine: "server-1"}})
+			_, err := answer(ctx, Request{Action: "machine:tables", Host: there, Conn: Connection{Engine: engine, Database: "books", User: "alice", Port: port, Machine: "server-1"}})
 			if err == nil {
 				t.Fatalf("%s: no error", engine)
 			}
@@ -133,10 +153,11 @@ func TestOtherMachine(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := strings.Split(string(b), "\n")
-		if want := []string{"-W", fmt.Sprintf("127.0.0.1:%d", port), "--", "server-1"}; !slices.Equal(got[len(got)-4:], want) {
+		if want := []string{"-W", fmt.Sprintf("127.0.0.1:%d", port), "--", there.Target}; !slices.Equal(got[len(got)-4:], want) {
 			t.Errorf("%s: ssh got %q", engine, got)
 		}
-		for _, option := range []string{"BatchMode=yes", "ControlMaster=no"} {
+		// Without one of the last five, a person's own configuration can let another host key pass.
+		for _, option := range []string{"BatchMode=yes", "ControlPath=none", "StrictHostKeyChecking=yes", "KnownHostsCommand=none", "VerifyHostKeyDNS=no", "NoHostAuthenticationForLocalhost=no"} {
 			if !slices.Contains(got, option) {
 				t.Errorf("%s: ssh got no %s", engine, option)
 			}
@@ -149,12 +170,79 @@ func TestOtherMachine(t *testing.T) {
 	}
 }
 
+// The machine that answers has none of the host keys that Herdr read. The database behind it
+// must see nothing, and the person must read why.
+func TestOtherHostKey(t *testing.T) {
+	args := useStandInSSH(t)
+	t.Setenv("SSH_TEST_HOST_KEY", "ssh-ed25519 AAAAwrong")
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	t.Setenv("TMP", temp)
+	for engine := range refusals {
+		server, port := listen(t, func(net.Conn) { t.Errorf("%s: connected to the other machine's port", engine) })
+		t.Setenv("SSH_TEST_SERVER", server)
+		for _, c := range []struct {
+			host Host
+			want string
+			ran  bool
+		}{
+			{there, "another machine answered in place of “server-1”", true},
+			// What the machine sends must not make ssh trust a key for more than its own name.
+			{Host{there.Target, there.Keys + "@cert-authority * ssh-ed25519 AAAAwrong\n* ssh-ed25519 AAAAwrong\n"}, "another machine answered in place of “server-1”", true},
+			{Host{there.Target, "* ssh-ed25519 AAAAwrong\n"}, "no SSH host key", false},
+			{Host{"", there.Keys}, "no address", false},
+			{Host{}, "no address", false},
+		} {
+			os.Remove(args)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, err := answer(ctx, Request{Action: "machine:run", SQL: "SELECT 1", Host: c.host, Conn: Connection{Engine: engine, Database: "books", User: "alice", Port: port, Machine: "server-1", Secret: "ddev"}})
+			cancel()
+			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "WARNING") {
+				t.Errorf("%s, %+v: %v", engine, c.host, err)
+			}
+			if _, err := os.Stat(args); (err == nil) != c.ran {
+				t.Errorf("%s, %+v: ssh ran: %v", engine, c.host, err == nil)
+			}
+		}
+		// A jump host on the way has a name of its own, and what ssh says of it stays.
+		t.Setenv("SSH_TEST_SAYS", "No ED25519 host key is known for jump.example.com and you have requested strict checking.\r\nHost key verification failed.\r\n")
+		_, err := answer(context.Background(), Request{Action: "machine:tables", Host: there, Conn: Connection{Engine: engine, Database: "books", User: "alice", Port: port, Machine: "server-1"}})
+		if err == nil || !strings.Contains(err.Error(), "jump.example.com") {
+			t.Errorf("%s: %v", engine, err)
+		}
+		t.Setenv("SSH_TEST_SAYS", "")
+	}
+	if left, err := os.ReadDir(temp); err != nil || len(left) > 0 {
+		t.Errorf("files left: %v, %v", left, err)
+	}
+}
+
+// A review and its Execute are two requests, each with a file of host keys of its own.
+func TestReviewCountsForOneMachine(t *testing.T) {
+	review := Request{SQL: "DELETE FROM books", Conn: Connection{Engine: "postgres", Machine: "server-1", MachineID: "core-a", hostKeys: "first"}}
+	apply, other := review, review
+	apply.Conn.hostKeys = "second"
+	other.Conn.MachineID = "core-b"
+	token := func(q Request) string { return tokens(q, []string{"database"})[0] }
+	if token(apply) != token(review) {
+		t.Error("the review does not count for its own machine")
+	}
+	if token(other) == token(review) {
+		t.Error("the review counts for another machine of the same name")
+	}
+}
+
 // ssh keeps waiting for input after the server has closed the connection.
 func TestOtherMachineCloses(t *testing.T) {
 	useStandInSSH(t)
 	server, _ := listen(t, func(net.Conn) {})
 	t.Setenv("SSH_TEST_SERVER", server)
-	conn, err := dialMachine("server-1", 1)
+	hostKeys, err := there.known()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(hostKeys)
+	conn, err := dialMachine(Connection{Machine: "server-1", Port: 1, target: there.Target, hostKeys: hostKeys})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +274,7 @@ func TestCancelDuringLogin(t *testing.T) {
 			cancel()
 		}()
 		start := time.Now()
-		_, err := answer(ctx, Request{Action: "machine:tables", Conn: Connection{Engine: engine, Database: "books", User: "alice", Port: port, Machine: "server-1"}})
+		_, err := answer(ctx, Request{Action: "machine:tables", Host: there, Conn: Connection{Engine: engine, Database: "books", User: "alice", Port: port, Machine: "server-1"}})
 		if took := time.Since(start); !errors.Is(err, context.Canceled) || took > 4*time.Second {
 			t.Errorf("%s: %v after %v", engine, err, took)
 		}
@@ -238,7 +326,7 @@ func TestCancelSilentServer(t *testing.T) {
 		}()
 		done := make(chan error, 1)
 		go func() {
-			_, err := answer(ctx, Request{Action: "machine:tables", Conn: Connection{Engine: "postgres", Database: "books", User: "alice", Port: port, Machine: "server-1"}})
+			_, err := answer(ctx, Request{Action: "machine:tables", Host: there, Conn: Connection{Engine: "postgres", Database: "books", User: "alice", Port: port, Machine: "server-1"}})
 			done <- err
 		}()
 		select {
@@ -296,7 +384,7 @@ func TestPasswordsOfThisComputer(t *testing.T) {
 				{"server-1", "ddev", "db"},
 			} {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				answer(ctx, Request{Action: "tables", Conn: Connection{Engine: "postgres", Database: "books", User: "alice", Port: port, Machine: c.machine, Secret: c.secret}})
+				answer(ctx, Request{Action: "tables", Host: there, Conn: Connection{Engine: "postgres", Database: "books", User: "alice", Port: port, Machine: c.machine, Secret: c.secret}})
 				cancel()
 				select {
 				case password := <-got:

@@ -306,7 +306,7 @@ export const SESSION = {
 };
 const ENGINES = ["sqlite", "mysql", "mariadb", "postgres"];
 const MODES = ["data", "structure", "indexes", "relations"];
-const TEXTS = { Engine: 16, Database: 1024, Source: 256, User: 256, Secret: 256, Machine: 256 };
+const TEXTS = { Engine: 16, Database: 1024, Source: 256, User: 256, Secret: 256, Machine: 256, MachineID: 256 };
 
 const text = (v, max) => (typeof v === "string" && v.length <= max ? v : null);
 // What a text takes of the total: its length escaped twice, in the session and in the store.

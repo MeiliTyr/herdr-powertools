@@ -216,6 +216,7 @@ function panelFixture(request) {
     focused: () => ({ space: "s" }),
     shared: () => false,
     request,
+    machineNamed: async (name) => ({ id: "core of " + name }),
     localStorage: {
       getItem: (key) => storage.get(key),
       setItem: (key, value) => storage.set(key, value),
@@ -447,6 +448,7 @@ test("discovery asks Docker on the space's machine and takes that machine's home
   ]) {
     const asked = new Set();
     const { discover } = load("client", "discover", {
+      hc: async () => ({ code: 0, stdout: JSON.stringify({ machines: [{ name: "server-1", id: "core-a" }] }) }),
       async exec(program, [op], { on }) {
         asked.add(on);
         if (program === "sh") return { stdout: there };
@@ -454,23 +456,114 @@ test("discovery asks Docker on the space's machine and takes that machine's home
       },
     });
     const result = await discover(["/srv/shop"], "/srv/shop", machine);
-    assert.deepEqual([...asked], [machine]);
-    assert.deepEqual(Array.from(result, (c) => c.Machine), Array(found).fill(machine));
+    const id = machine && "core-a";
+    // By its ID: the name could pass to another machine between two of the questions.
+    assert.deepEqual([...asked], [id]);
+    assert.deepEqual(
+      Array.from(result, (c) => [c.Machine, c.MachineID]),
+      Array(found).fill([machine, id]),
+    );
   }
 });
 
+// A Herdr that knows `machines`, and the real request() in it. `sent` has what the helper got,
+// `read` the machines whose host keys were read.
+const There = { ...Conn, Machine: "server-1", MachineID: "core-a" };
+const listed = { name: "server-1", id: "core-a", target: "ssh://alice@192.0.2.7:2222", via: false, state: "connected" };
+const KEYS = "ssh-ed25519 AAAA root@server-1\n";
+function herdrWith(machines, { keys = { stdout: KEYS }, answer = {} } = {}) {
+  const herdr = { sent: [], read: [], asked: 0 };
+  const { request } = load("client", "request", {
+    async hc() {
+      herdr.asked++;
+      return machines ? { code: 0, stdout: JSON.stringify({ machines }) } : { code: 1, stdout: "", stderr: "no core\n" };
+    },
+    async exec(program, [arg], { on } = {}) {
+      if (program === "sh") {
+        herdr.read.push(on);
+        if (keys instanceof Error) throw keys;
+        return keys;
+      }
+      if (arg === "new") return { stdout: "request" };
+      return { stdout: JSON.stringify(answer) };
+    },
+    writeTextFile: async (_, text) => void herdr.sent.push(JSON.parse(text)),
+  });
+  return Object.assign(herdr, { request });
+}
+
 test("a helper that does not know machines refuses a request for one", async () => {
-  for (const [Machine, Action, error] of [
-    [undefined, "tables", /^Error: unknown action$/],
-    ["server-1", "machine:tables", /^Error: Rebuild herdr-db/],
+  for (const [conn, Action, error] of [
+    [Conn, "tables", /^Error: unknown action$/],
+    [There, "machine:tables", /^Error: Rebuild herdr-db/],
   ]) {
-    let sent;
-    const { request } = load("client", "request", {
-      exec: async (_, [arg]) => ({ stdout: arg === "new" ? "request" : JSON.stringify({ Error: "unknown action" }) }),
-      writeTextFile: async (_, text) => void (sent = JSON.parse(text)),
+    const { request, sent } = herdrWith([listed], { answer: { Error: "unknown action" } });
+    await assert.rejects(request({ Action: "tables", Conn: conn }), error);
+    assert.equal(sent[0].Action, Action);
+  }
+});
+
+test("a request for another machine carries the address and the host keys that Herdr has for it now", async () => {
+  const herdr = herdrWith([{ ...listed, name: "server-2", id: "core-b" }, listed]);
+  await herdr.request({ Action: "tables", Conn: There });
+  assert.deepEqual(herdr.sent[0].Host, { Target: listed.target, Keys: KEYS });
+  assert.deepEqual(herdr.read, ["core-a"]);
+  await herdr.request({ Action: "tables", Conn: There });
+  assert.equal(herdr.read.length, 2, "nothing is remembered from the request before");
+  // This computer's databases and its keyring need no machine, and Herdr may not reach it.
+  const without = herdrWith(null);
+  await without.request({ Action: "tables", Conn });
+  for (const Action of ["save", "forget"]) await without.request({ Action, Conn: There });
+  assert.equal(without.asked, 0);
+  assert.equal(without.sent.length, 3);
+});
+
+test("a machine that cannot be proven to be the connection's gets no request, and the error says why", async () => {
+  for (const [machines, error, options] of [
+    [[{ ...listed, id: "core-b" }], /“server-1” is a different machine/],
+    [[{ ...listed, name: "renamed" }], /no machine named “server-1”/],
+    [[{ ...listed, via: true, target: "wsl.exe -e sh -c" }], /custom command/],
+    [[{ ...listed, state: "needs_login" }], /not connected to “server-1”/],
+    [[{ ...listed, state: "unreachable", why: "timed out" }], /not connected to “server-1”: timed out/],
+    [null, /no core/],
+    [[listed], /host keys of “server-1”.*No such file/, { keys: { stdout: "", stderr: "cat: No such file" } }],
+    [[listed], /host keys of “server-1”.*took longer/, { keys: Error("sh took longer than 4 s") }],
+  ]) {
+    const herdr = herdrWith(machines, options);
+    await assert.rejects(herdr.request({ Action: "run", SQL: "SELECT 1", Conn: There }), error);
+    assert.deepEqual(herdr.sent, [], String(error));
+  }
+  const herdr = herdrWith([listed]);
+  await assert.rejects(herdr.request({ Action: "tables", Conn: { ...There, MachineID: undefined } }), /different machine/);
+  assert.deepEqual(herdr.sent, []);
+});
+
+test("a tab restored after another machine took the name of its own sends nothing and says why", async () => {
+  const stored = JSON.stringify(model.sessionOf([{ Conn: There, Schema: "public", Table: "books" }], 0, 0, []));
+  for (const [id, sent, error] of [
+    ["core-a", 1, /^$/],
+    ["core-b", 0, /“server-1” is a different machine/],
+  ]) {
+    const herdr = herdrWith([{ ...listed, id }], { answer: { Columns: ["id"], Rows: [] } });
+    const jobs = [];
+    const cx = { notify() {}, focus_handle() {}, spawn: (fn) => void jobs.push(fn(cx)) };
+    const { Viewer } = load("viewer", "Viewer", {
+      ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
+      InputState: { new: () => ({ on() {}, set_value() {} }) },
+      List: class {},
+      localStorage: { getItem: () => stored },
+      focused: () => ({ space: "s", tab: "t" }),
+      shared: () => null,
+      request: herdr.request,
     });
-    await assert.rejects(request({ Action: "tables", Conn: { ...Conn, Machine } }), error);
-    assert.equal(sent.Action, Action);
+    const viewer = new Viewer({ space: "s", tab: "t" }, cx);
+    const tab = viewer.current;
+    assert.ok(tab.resumed);
+    viewer.load(tab, cx);
+    await Promise.all(jobs);
+    assert.equal(herdr.sent.length, sent);
+    assert.deepEqual(herdr.read, sent ? ["core-a"] : [], "the other machine is not asked for its keys");
+    assert.match(tab.error, error);
   }
 });
 
@@ -1140,7 +1233,8 @@ test("the spaces of another machine share its saved connections and passwords, a
     panel.submit(panel.form, null, cx);
     await settle();
     panel.persist(cx);
-    const [{ Secret }] = panel.saved;
+    const [{ Secret, MachineID }] = panel.saved;
+    assert.equal(MachineID, machine && "core of " + machine);
     // Its cleanup note is still in the store, so the next visit looks for the list that owns it.
     assert.deepEqual(await visit("worktree", other), shared ? [Secret] : []);
     assert.deepEqual(asked, ["save"], "the password in use is not deleted");

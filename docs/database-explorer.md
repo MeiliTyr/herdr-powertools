@@ -45,10 +45,24 @@ In a space on another machine the panel finds and opens the MySQL, MariaDB and P
 
 A connection you add there is listed under **Saved** in every space on that machine, such as the spaces of a project's worktrees. Editing or forgetting it changes it in all of them. The ones under **Found** still belong to the project the space is in.
 
-The helper runs on this computer and connects through `ssh`. Nothing has to be installed on the other machine. Passwords stay in this computer's credential store, and neither SQL nor passwords appear in process arguments there. A PostgreSQL password file and `PGPASSWORD` count only for databases on this computer. Your SSH configuration has to meet two conditions:
+The helper runs on this computer and connects through `ssh`. Nothing has to be installed on the other machine. Passwords stay in this computer's credential store, and neither SQL nor passwords appear in process arguments there. A PostgreSQL password file and `PGPASSWORD` count only for databases on this computer. The `ssh` on this computer has to meet two conditions:
 
-- The machine's name in Herdr is a host that `ssh` knows, and it leads to that same machine.
-- `ssh` logs in without asking for anything, so use a key from an agent or one without a passphrase. Connect once in a terminal first to accept the host's key.
+- It is OpenSSH 8.5 or newer.
+- It logs in without asking for anything, so use a key from an agent or one without a passphrase.
+
+Three checks make sure that a connection reaches the machine it was added on. They run before every request, including the first one of a tab that comes back after a restart:
+
+1. Herdr has a machine with that name and the same permanent ID. Another machine that took the name has another ID.
+2. `ssh` gets the address that Herdr itself uses for that machine.
+3. The machine that answers `ssh` has one of the host keys that Herdr reads there from `/etc/ssh`.
+
+When a check fails or can't be done, neither a password nor SQL is sent, and the panel or the pane says why. The checks have these limits:
+
+- Herdr has to be connected to the machine.
+- Each connection logs in to `ssh` again, because `ssh` checks no host key when it reuses a connection that is already open. A machine that asks for a code at every login doesn't work.
+- A machine that Herdr reaches with a custom command (`--via`), or whose host keys can't be read from `/etc/ssh`, is refused.
+- After you rename a machine in Herdr, add its connections again. Do the same when Herdr says that a machine is a different one, for example after you set it up anew.
+- Machines that were cloned with their SSH host keys look the same to the third check. The first two still apply. To tell clones apart, give each one host keys of its own.
 
 When the login or the port is refused, the panel shows what `ssh` said. If it says to rebuild `herdr-db`, the helper on this computer is older than this feature: build it again as in [Setup](#setup).
 

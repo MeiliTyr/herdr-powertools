@@ -20,11 +20,20 @@ import (
 )
 
 type Connection struct {
-	Engine, Database, User, Source, Secret, Machine string
-	Port                                            int
+	Engine, Database, User, Source, Secret, Machine, MachineID string
+	Port                                                       int
+	// Where ssh finds Machine and the file with its host keys: answer() sets both.
+	target, hostKeys string
+}
+
+// What Herdr knows of a connection's Machine at the time of the request: the address it uses
+// for ssh, and the machine's public host key files as text.
+type Host struct {
+	Target, Keys string
 }
 type Request struct {
 	Conn                                               Connection
+	Host                                               Host
 	Action, SQL, Confirm, Typed, Table, Schema, Filter string
 	Page, Sort                                         int
 }
@@ -183,6 +192,14 @@ func answer(ctx context.Context, q Request) (Result, error) {
 	q.Action = strings.TrimPrefix(q.Action, "machine:")
 	if q.Action == "save" || q.Action == "forget" {
 		return secret(q)
+	}
+	if q.Conn.Machine != "" {
+		file, err := q.Host.known()
+		if err != nil {
+			return Result{}, fmt.Errorf("%s: %w", q.Conn.Machine, err)
+		}
+		defer os.Remove(file)
+		q.Conn.target, q.Conn.hostKeys = q.Host.Target, file
 	}
 	defer watchTunnels(ctx)()
 	return execute(ctx, q)
