@@ -2,10 +2,10 @@
 // Which service a repository is on, and what is read from and written to a Forgejo server through `tea`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { app, data, forge, menu, open, settle } from "../../../../docs/tests/issues-host.mjs";
+import { app, data, forge, menu, open, settle, stored } from "../../../../docs/tests/issues-host.mjs";
 
 const { fetchIssues, isDenied, forAgent, setPriority, addPriority, createLabel, editIssue } = data;
-const { repoOf, listLabels, addLabel, addListed, removeLabel, forgeName, repoName } = forge;
+const { repoOf, listLabels, addLabel, addListed, removeLabel, forgeName, repoName, keepLogin } = forge;
 
 const REPO = "forgejo:git.example.com/me/a";
 const yes = () => true;
@@ -22,10 +22,10 @@ const login = (name, url, more = {}) => ({ name, url, ssh_host: url.replace(/^ht
 // redirect turns a write into a read. `logins` are this computer's, and `away` those of other machines by
 // name: null is no `tea`, a text the error of one that fails, and an Error one that doesn't answer. `ran` lists
 // the programs run, `at` the machine and folder of each, `asked` the requests, `used` the logins they named,
-// and `writes` each write as "METHOD path" with its body.
+// `writes` each write as "METHOD path" with its body, and `writers` the login of each.
 function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logins = [login("work", "https://git.example.com")], software = "forgejo", most = 50,
   repo = {}, labels = [], org = null, members = ["noor"], issues = [], down = null, refuse = null, old = false, moved = false, away = {} } = {}) {
-  const s = { ran: [], at: [], asked: [], used: new Set(), writes: [], labels, org, issues, down, refuse, logins, moved };
+  const s = { ran: [], at: [], asked: [], used: new Set(), writes: [], writers: [], labels, org, issues, down, refuse, logins, moved };
   const known = () => [...s.labels, ...(Array.isArray(s.org) ? s.org : [])];
   const at = { full_name: "me/a", created_at: "2026-01-01T00:00:00Z", parent: null, ...repo };
   const page = (list, query) => {
@@ -82,6 +82,7 @@ function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logi
     if (s.down) return { code: 1, stdout: "", stderr: s.down };
     s.asked.push(args.at(-1));
     const x = args.indexOf("-X"), d = args.indexOf("--data");
+    if (x >= 0) s.writers.push(as);
     const { status = 200, body, total } = answer(x < 0 ? "GET" : args[x + 1], args.at(-1), d < 0 ? null : JSON.parse(args[d + 1]));
     return ok(body === null ? "" : JSON.stringify(body), `HTTP/2.0 ${status} Any\nContent-Type: application/json\n${total === undefined ? "" : `X-Total-Count: ${total}\n`}\n`);
   };
@@ -248,7 +249,7 @@ test("an issue is changed with the login that read it, until another one has rea
   ]) {
     const away = { ...first }, s = server({ logins: mine, away, issues: [issue(7)] });
     await repoOf("/a", "far", yes);
-    (await fetchIssues(REPO, "/a", "far")).keepLogin();
+    keepLogin(REPO, "far", (await fetchIssues(REPO, "/a", "far")).login);
     delete away.far; Object.assign(away, then);
     assert.deepEqual(await save(s), same);
     // Looked up again, but the issues on screen are still those of the first login.
@@ -260,7 +261,7 @@ test("an issue is changed with the login that read it, until another one has rea
     assert.deepEqual(await save(s), same, "a read that failed");
     const read = await fetchIssues(REPO, "/a", "far");
     assert.deepEqual(await save(s), same, "a read that isn't shown");
-    read.keepLogin();
+    keepLogin(REPO, "far", read.login);
     assert.deepEqual(await save(s), next);
   }
   // Looking up another repository of the server doesn't change it: that one is read with this computer's login.
@@ -530,6 +531,30 @@ test("changes go out with the login whose issues are on screen, also when reads 
   assert.deepEqual(await change(2), ["mine"], "the read that was thrown away");
   held.at(-1).go(); await settle();
   assert.deepEqual(await change(0), ["theirs"]);
+});
+
+test("the issues kept over a restart are changed with the login that read them", async () => {
+  const [mine, theirs] = ["mine", "theirs"].map(name => [login(name, "https://git.example.com")]);
+  const P = ["P0", "P1", "P2"].map((name, k) => label(k + 1, name)), issues = [issue(7, { labels: [P[0]] })];
+  // Read with this computer's login, and changed once, after which the next read fails.
+  const before = await panel({ labels: P, logins: mine, issues }), run = app.exec;
+  app.machine = "before";
+  before.panel.refresh(before.cx, true); await settle();
+  app.exec = async (cmd, args, o) => { if (args.at(-1).includes("/issues?")) throw new Error("timed out"); return run(cmd, args, o); };
+  before.panel.setPriority(before.panel.issues[0], 1, before.cx); await settle();
+  // The modules stay loaded here and know a login by its machine's name, so another name stands for a restart.
+  const kept = Object.fromEntries(["places", "cache"].map(name => [name, JSON.parse(stored.getItem(name).replaceAll("before", "after"))]));
+  for (const [logins, by, priority] of [[null, [], 1], [mine, ["mine"], 2]]) {
+    const { panel: it, cx } = await open({ kept, machine: "after" }), s = server({ labels: P, logins, away: { after: theirs }, issues });
+    assert.deepEqual([it.issues.map(i => i.priority), s.ran], [[1], []]);
+    it.setPriority(it.issues[0], 2, cx); await settle();
+    assert.deepEqual([[...new Set(s.writers)], it.issues[0].priority], [by, priority]);
+    if (!logins) continue;
+    it.refresh(cx, true); await settle();
+    s.writers.length = 0;
+    it.setPriority(it.issues[0], 0, cx); await settle();
+    assert.deepEqual([...new Set(s.writers)], ["theirs"], "read again");
+  }
 });
 
 test("a card's labels stop being read once the panel is hidden, and are read when it shows", async () => {

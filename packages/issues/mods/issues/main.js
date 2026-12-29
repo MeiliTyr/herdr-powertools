@@ -21,7 +21,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, TextareaState } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, layoutOptions, shared, nextCommand, openOverlay, run, checking, keys, knownAgents, notify } from "herdr";
-import { repoOf, listLabels, addLabel, addListed, removeLabel, forgeName, repoName } from "./forge.js";
+import { repoOf, listLabels, addLabel, addListed, removeLabel, forgeName, repoName, keepLogin } from "./forge.js";
 import { fetchIssues, isDenied, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, createLabel, addPriority, tidyBody, branchFor, startArgs, START_TEXT,
   inProgress, PULL_WORDS, UNIX, COPY_TEXT, CUT_UNREAD } from "./data.js";
@@ -179,9 +179,15 @@ export default class Issues extends View {
     // button says so for a moment.
     this.startWith = load("start", null); this.choosing = null; this.wary = null; this.agents = new Map(); this.systems = new Map(); this.started = null;
     // Folder (`{cwd, on}`) → { root, repo }, and repository on a machine (source()) → { issues, fetched,
-    // ranked, total }, most recent last.
+    // ranked, total, login }, most recent last. `login` is Forgejo's: what it read is changed with it, also
+    // after a restart.
     this.places = load("places", {});
     this.cache = new Map(load("cache", []));
+    for (const [from, { login }] of this.cache) {
+      if (!login) continue;
+      const [on, repo] = JSON.parse(from);
+      keepLogin(repo, on, login);
+    }
     // Checkout (`{root, on}`) → its branches as last read, the last looked at last.
     this.refs = new Map();
     // Reads are numbered as they begin: the last one kept for each source() (`newest`), so that a
@@ -349,11 +355,12 @@ export default class Issues extends View {
         if (!go()) return stop();
         const read = await fetchIssues(repo, root, on, go), fetched = Date.now();
         if (!read) return stop();
-        const { issues, total, ranked } = read;
+        const { issues, total, ranked, login } = read;
         // Kept even if the panel has moved on meanwhile, but not over what a later read brought.
         const from = source(repo, on);
         if (turn <= (this.newest.get(from) ?? 0)) return;
-        this.newest.set(from, turn); this.keep(from, issues, fetched, ranked, total); read.keepLogin?.();
+        this.newest.set(from, turn); this.keep(from, issues, fetched, { ranked, total, login });
+        if (login) keepLogin(repo, on, login);
         // Shown whenever its repository is, also when the panel went to another one and came back meanwhile.
         if (source(this.repo, this.on) !== from) return;
         this.issues = issues; this.total = total; this.fetched = fetched; this.ranked = ranked;
@@ -422,9 +429,9 @@ export default class Issues extends View {
   }
 
   // Keep a repository's issues for the next switch; the oldest go when there are too many.
-  keep(from, issues, fetched, ranked = this.cache.get(from)?.ranked, total = this.cache.get(from)?.total) {
+  keep(from, issues, fetched, { ranked, total, login } = this.cache.get(from) ?? {}) {
     this.cache.delete(from);
-    this.cache.set(from, { issues, fetched, ranked, total });
+    this.cache.set(from, { issues, fetched, ranked, total, login });
     this.saveCache();
   }
 

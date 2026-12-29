@@ -21,6 +21,9 @@ export async function repoOf(root, on, go) {
   return go() ? { ...(await hub.repoOf(root, on)), forge: "GitHub" } : null;
 }
 
+// Change a Forgejo repository's issues with this login from now on: the one that read those the panel shows.
+export const keepLogin = forgejo.keepLogin;
+
 export const readIssues = (repo, ...rest) => forgeOf(repo).readIssues(repo, ...rest);
 export const readIssue = (repo, ...rest) => forgeOf(repo).readIssue(repo, ...rest);
 export const writeIssue = (repo, ...rest) => forgeOf(repo).writeIssue(repo, ...rest);
