@@ -406,8 +406,8 @@ test("a label is removed, and only that one, when another has its number for a n
   assert.deepEqual(names(s.issues[0]), ["bug"]);
 });
 
-test("a label named . or .. never goes into an address by its name", async () => {
-  for (const name of [".", ".."]) {
+test("a label with . or .. between slashes never goes into an address by its name", async () => {
+  for (const name of [".", "..", "x/..", "../../8", "..\\x"]) {
     const own = label(4, name), org = label(9, name), nine = label(5, "9");
     const known = server({ labels: [own], issues: [issue(7, { labels: [own] })] });
     await removeLabel(REPO, 7, name, "/a", null);
@@ -421,6 +421,10 @@ test("a label named . or .. never goes into an address by its name", async () =>
     await assert.rejects(removeLabel(REPO, 7, name, "/a", null), /is still on the issue/);
     assert.deepEqual([names(both.issues[0]), both.writes], [[name, "9"], []]);
   }
+  // Dots within a part are harmless.
+  const plain = label(9, "v1../a..b"), s = server({ org: [plain], issues: [issue(7, { labels: [plain] })] });
+  await removeLabel(REPO, 7, plain.name, "/a", null);
+  assert.deepEqual(names(s.issues[0]), []);
 });
 
 test("a write to a repository that was renamed since changes nothing, and says so", async () => {

@@ -263,8 +263,9 @@ export async function removeLabel(repo, number, name, root, on, login = loginOf(
   const remove = by => at.write("DELETE", `${at.base}/issues/${number}/labels/${encodeURIComponent(by)}`, 204).catch(e => { if (e.status !== 422) throw e; });
   const before = await read(), ids = before.filter(l => l.name === name).map(l => l.id), others = before.filter(l => l.name !== name);
   const isName = id => others.some(l => l.name === String(id));
-  // A proxy can resolve these names in an address, which then means all labels, or the issue itself.
-  const dots = name === "." || name === "..";
+  // A proxy can resolve a `.` or `..` between slashes in an address, also when the slashes are encoded. It then
+  // means all labels, the issue itself or another one.
+  const dots = name.split(/[\\/]/).some(part => part === "." || part === "..");
   if (ids.some(isName) && others.some(l => String(l.id) === name)) {
     throw new Error(`Nothing was changed: labels of this issue have each other's numbers for names, so the server could take off another one than “${name}”. Take it off on Forgejo.`);
   }
