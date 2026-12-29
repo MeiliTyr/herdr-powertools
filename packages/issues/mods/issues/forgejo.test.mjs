@@ -406,6 +406,23 @@ test("a label is removed, and only that one, when another has its number for a n
   assert.deepEqual(names(s.issues[0]), ["bug"]);
 });
 
+test("a label named . or .. never goes into an address by its name", async () => {
+  for (const name of [".", ".."]) {
+    const own = label(4, name), org = label(9, name), nine = label(5, "9");
+    const known = server({ labels: [own], issues: [issue(7, { labels: [own] })] });
+    await removeLabel(REPO, 7, name, "/a", null);
+    assert.deepEqual([names(known.issues[0]), known.writes], [[], [["DELETE issues/7/labels/4"]]], "its number is enough");
+    // The server finds an organization's label only by its name.
+    const s = server({ org: [org], issues: [issue(7, { labels: [org] })] });
+    await assert.rejects(removeLabel(REPO, 7, name, "/a", null), /is still on the issue/);
+    assert.deepEqual([names(s.issues[0]), s.writes], [[name], [["DELETE issues/7/labels/9"]]]);
+    // Its number is another label's name, so that isn't sent either.
+    const both = server({ labels: [nine], org: [org], issues: [issue(7, { labels: [org, nine] })] });
+    await assert.rejects(removeLabel(REPO, 7, name, "/a", null), /is still on the issue/);
+    assert.deepEqual([names(both.issues[0]), both.writes], [[name, "9"], []]);
+  }
+});
+
 test("a write to a repository that was renamed since changes nothing, and says so", async () => {
   const bug = label(1, "bug"), P1 = label(2, "P1");
   const s = server({ moved: true, labels: [bug, P1], issues: [issue(7, { labels: [bug] })] });

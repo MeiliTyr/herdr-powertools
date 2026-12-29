@@ -263,6 +263,8 @@ export async function removeLabel(repo, number, name, root, on, login = loginOf(
   const remove = by => at.write("DELETE", `${at.base}/issues/${number}/labels/${encodeURIComponent(by)}`, 204).catch(e => { if (e.status !== 422) throw e; });
   const before = await read(), ids = before.filter(l => l.name === name).map(l => l.id), others = before.filter(l => l.name !== name);
   const isName = id => others.some(l => l.name === String(id));
+  // A proxy can resolve these names in an address, which then means all labels, or the issue itself.
+  const dots = name === "." || name === "..";
   if (ids.some(isName) && others.some(l => String(l.id) === name)) {
     throw new Error(`Nothing was changed: labels of this issue have each other's numbers for names, so the server could take off another one than “${name}”. Take it off on Forgejo.`);
   }
@@ -270,7 +272,7 @@ export async function removeLabel(repo, number, name, root, on, login = loginOf(
   for (const id of ids) {
     const there = () => now.some(l => l.id === id);
     for (const by of isName(id) ? [name, id] : [id, name]) {
-      if (!there()) break;
+      if (!there() || (dots && by === name)) break;
       await remove(by);
       now = await read();
     }
