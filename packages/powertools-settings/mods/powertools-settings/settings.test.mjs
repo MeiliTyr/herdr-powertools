@@ -34,7 +34,7 @@ test("Agent Usage renders inside the existing dialog with the saved preferences 
   const h = {
     ...rules, ...registry, C: controls(node), showBirthday, seenList: rules.seen, apps, shared: key => state[key], checking: () => false,
     theme: () => ({}), settings: () => ({}), window: () => null, appHome: () => "/demo",
-    props: () => ({ overlay: "o1", section: "usage", tab: "models", agent: "claude", model: "local-chat" }),
+    props: () => ({ overlay: "o1", usageOverlay: "dashboard", section: "usage", tab: "models", agent: "claude", model: "local-chat" }),
     div: node, h_flex: node, v_flex: node, icon: node, button: node, caption: node, segmented: node, input: node, row: node, section: node,
     InputState: { new: ({ value }) => ({ on() {}, focus() {}, value: () => value, set_value: v => { value = v; } }) },
     readTextFile: async path => { paths.push(path); return path.endsWith("mod.json") ? "{}" : null; },
@@ -47,6 +47,8 @@ test("Agent Usage renders inside the existing dialog with the saved preferences 
   mod.init({}, cx);
   await settle();
   assert.equal(mod.section, "usage");
+  assert.equal(mod.usage.overlay, "o1");
+  assert.equal(mod.usage.usageOverlay, "dashboard");
   assert.equal(mod.usage.tab, "models");
   assert.equal(mod.usage.models.price.in.value(), "1.5");
   assert.equal(mod.usage.models.price.out.value(), "3");
@@ -65,6 +67,10 @@ test("Agent Usage renders inside the existing dialog with the saved preferences 
   assert.equal(mod.section, "usage");
   assert.equal(mod.usage.models.price.in.value(), "2");
   assert.equal(JSON.stringify(state), initial);
+  const direct = view(new URL("./main.js", import.meta.url), { ...h, UsageSettings, props: () => ({ overlay: "o2" }), checking: () => true });
+  direct.init({}, cx);
+  assert.equal(direct.usage.overlay, "o2");
+  assert.equal(direct.usage.usageOverlay, undefined);
 });
 
 test("Settings checks the installed registry even when an old installation has a Vibe icon", async () => {
@@ -77,10 +83,16 @@ test("Settings checks the installed registry even when an old installation has a
   mod.findUsage(cx);
   await settle();
   assert.equal(mod.usage.helpers.mistral, false);
+  text = registry.MISTRAL_QUOTA_NETWORK;
+  mod.findUsage(cx);
+  await settle();
+  assert.equal(mod.usage.helpers.mistral, true);
+  assert.equal(mod.usage.helpers.claudeOnline, false);
   text = readFileSync(new URL("./usage-agents.js", import.meta.url), "utf8");
   mod.findUsage(cx);
   await settle();
   assert.equal(mod.usage.helpers.mistral, true);
+  assert.equal(mod.usage.helpers.claudeOnline, true);
 });
 
 test("Settings without Agent Usage falls back to External apps on an old section link", async () => {
@@ -353,7 +365,7 @@ test("Features switches share choices across layouts and keep the interval throu
     segmented: (_t, id, choices, value, click) => controls.set(id, { choices, value, click }),
   });
   const keys = ["machine_stats", "spotify_mini", "agent_usage", "container_discovery", "agent_tasks", "issues", "holiday_goodies"];
-  mod.available = Object.fromEntries(keys.map(k => [k, true]));
+  mod.available = { ...Object.fromEntries(keys.map(k => [k, true])), music_player: true };
   mod.platform = "macos";
   mod.features({});
   const refresh = controls.get("stats-refresh");
@@ -362,12 +374,24 @@ test("Features switches share choices across layouts and keep the interval throu
   assert.ok(controls.has("save-birthday"));
   // Each feature is under the part of the window it shows in.
   assert.deepEqual(groups.map(group => group.slice(0, 3)), [["Sidebar", "Agent Usage", "Machine Stats"], ["Right panel", "Issues", "Database Explorer"],
-    ["Tabs and pane headers", "Toolbar labels", "Holiday Goodies"], ["Status bar", "Spotify Mini"]]);
+    ["Tabs and pane headers", "Toolbar labels", "Holiday Goodies"], ["Status bar", "Music player", "Music app"]]);
   // The labels are no feature: their switch has a key of its own, and is off at first.
   assert.equal(controls.get("toolbar-labels").on, false);
   controls.get("toolbar-labels").click();
   assert.deepEqual(state, { "tabs-names.toolbarLabels": true });
   refresh.click("30");
+  const app = controls.get("music-player");
+  assert.deepEqual([app.value, ...Array.from(app.choices, c => c[1])], ["spotify", "Spotify", "Apple Music"]);
+  app.click("apple_music");
+  mod.features({});
+  assert.equal(controls.get("music-player").value, "apple_music");
+  // An older Spotify Mini has no choice of the app.
+  controls.clear();
+  mod.available.music_player = false;
+  mod.features({});
+  assert.deepEqual([controls.has("feature-spotify_mini"), controls.has("music-player")], [true, false]);
+  mod.available.music_player = true;
+  mod.features({});
   for (const k of keys) {
     const control = controls.get("feature-" + k);
     assert.ok(control.on);
@@ -376,6 +400,7 @@ test("Features switches share choices across layouts and keep the interval throu
   controls.clear();
   mod.features({});
   assert.equal(controls.has("stats-refresh"), false);
+  assert.equal(controls.has("music-player"), false);
   assert.equal(controls.has("save-birthday"), false);
   for (const k of keys) assert.equal(controls.get("feature-" + k).on, false);
   controls.get("feature-machine_stats").click();
@@ -448,4 +473,15 @@ test("a switch has the name of its row in both states", () => {
   state["tabs-names.toolbarLabels"] = true;
   mod.features({});
   assert.deepEqual(labels, [["Studio", true], ["Studio", false], ["Toolbar labels", false], ["Toolbar labels", true]]);
+});
+
+test("the first choice keeps what the layout's options show, and nothing else of them", () => {
+  const state = {}, options = { machine_stats: false, spotify_mini: true, stats_interval: "30", pane_gaps: "wide" };
+  const mod = view(new URL("./main.js", import.meta.url), { apps, shared: key => state[key], setShared: (key, value) => { state[key] = typeof value === "object" ? { ...value } : value; }, layoutOptions: () => options });
+  mod.setMusicPlayer("apple_music");
+  assert.deepEqual(state["powertools.features"], { machine_stats: false, spotify_mini: true, stats_interval: "30", music_player: "apple_music" });
+  // From then on the shared choices are the ones that count.
+  options.machine_stats = true;
+  mod.setFeature("issues", false);
+  assert.deepEqual(state["powertools.features"], { machine_stats: false, spotify_mini: true, stats_interval: "30", music_player: "apple_music", issues: false });
 });
