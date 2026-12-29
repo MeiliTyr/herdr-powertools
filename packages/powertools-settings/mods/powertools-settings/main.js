@@ -369,7 +369,7 @@ export default class PowerToolsSettings extends View {
         feature("agent_tasks", "Agent tasks", "Show each agent's task list under it, in the agents list or under its space, read from its session log."),
       ])))
       .child(v_flex().w_full().child(heading(t, "Right panel")).child(card(t, [
-        feature("issues", "Issues", "Show the open GitHub issues of the focused repository. Needs gh."),
+        feature("issues", "Issues", "Show the open issues of the focused repository. Needs gh for GitHub, or tea for Forgejo."),
         feature("database_explorer", "Database Explorer", "Browse local databases and run SQL in the current space."),
       ])))
       .child(v_flex().w_full().child(heading(t, "Tabs and pane headers")).child(card(t, tabs))
