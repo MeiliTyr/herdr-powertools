@@ -43,15 +43,22 @@ function place(address) {
 }
 
 // The login that `fits` a repository among those `tea` has on a machine, its default one first, and where
-// that `tea` is: { login, error, root, on }. `login` is { name, url, ssh_host, default: "true" or "false" },
-// or undefined. `error` is why the logins couldn't be listed: no `tea`, or a machine out of reach.
+// that `tea` is: { login, error, broken, root, on }. `login` is { name, url, ssh_host, default: "true" or
+// "false" }, or undefined. `error` is why the logins couldn't be listed: no `tea`, a machine out of reach, or,
+// with `broken`, a `tea` that ran and failed.
 async function loginAt(fits, root, on) {
+  let ran = false;
   try {
     const r = await exec("tea", ["logins", "list", "--output", "json"], { cwd: root, on, timeout: TIMEOUT });
+    ran = true;
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `tea exited ${r.code}`);
     const all = JSON.parse(r.stdout) ?? [];
-    return { login: all.sort((a, b) => (b.default === "true") - (a.default === "true")).find(fits), error: null, root, on };
-  } catch (e) { return { login: undefined, error: String(e?.message ?? e), root, on }; }
+    return { login: all.sort((a, b) => (b.default === "true") - (a.default === "true")).find(fits), error: null, broken: false, root, on };
+  } catch (e) {
+    const error = String(e?.message ?? e);
+    // Herdr's text for a timeout. Without `tea` its text differs between machines and systems.
+    return { login: undefined, error, broken: ran || /took longer than/.test(error), root, on };
+  }
 }
 
 // The same for the repository's machine, then for this computer, where the repository's folder isn't.
@@ -60,8 +67,8 @@ async function loginFor(fits, root, on, go = () => true) {
   const there = await loginAt(fits, root, on);
   if (there.login || !on) return there;
   if (!go()) return null;
-  const here = await loginAt(fits, undefined, null);
-  return { ...here, error: there.error ?? here.error };
+  const here = await loginAt(fits, undefined, null), broken = [there, here].find(found => found.broken);
+  return { ...here, error: broken?.error ?? there.error ?? here.error, broken: Boolean(broken) };
 }
 
 // The logins of a repository, by its machine and name: { name, on }. An issue is changed with the login that
@@ -130,7 +137,7 @@ export async function repoOf(root, on, go) {
   const found = await loginFor(l => of(l, main), root, on, go);
   if (!found) return null;
   const { login } = found;
-  if (!login) return elsewhere;
+  if (!login) return found.broken ? { repo: null, error: `Couldn't list the logins of tea: ${found.error}` } : elsewhere;
   if (!go()) return null;
   const { ask } = server(found);
   try {

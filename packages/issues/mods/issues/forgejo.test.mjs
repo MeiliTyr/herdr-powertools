@@ -20,9 +20,9 @@ const login = (name, url, more = {}) => ({ name, url, ssh_host: url.replace(/^ht
 // `old` is a server that removes a label by its number only; a new one looks for the name first, then for
 // the number among the repository's own labels. `moved` is one where the repository was renamed since: its
 // redirect turns a write into a read. `logins` are this computer's, and `away` those of other machines by
-// name, where a text is the error of a `tea` that fails. `ran` lists the programs run, `at` the machine and
-// folder of each, `asked` the requests, `used` the logins they named, and `writes` each write as "METHOD path"
-// with its body.
+// name: null is no `tea`, a text the error of one that fails, and an Error one that doesn't answer. `ran` lists
+// the programs run, `at` the machine and folder of each, `asked` the requests, `used` the logins they named,
+// and `writes` each write as "METHOD path" with its body.
 function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logins = [login("work", "https://git.example.com")], software = "forgejo", most = 50,
   repo = {}, labels = [], org = null, members = ["noor"], issues = [], down = null, refuse = null, old = false, moved = false, away = {} } = {}) {
   const s = { ran: [], at: [], asked: [], used: new Set(), writes: [], labels, org, issues, down, refuse, logins, moved };
@@ -70,7 +70,8 @@ function server({ remotes = { origin: "https://git.example.com/me/a.git" }, logi
     if (cmd === "git") return ok(Object.entries(remotes).map(([name, url]) => `${name}\t${url} (fetch)\n${name}\t${url} (push)`).join("\n"));
     if (cmd === "gh") return ok("https://github.com/me/mirror");
     const has = on ? away[on] : s.logins;
-    if (!has) throw new Error("tea: program not found");
+    if (!has) throw new Error(`\`herdr.exec\`: cannot ${on ? "start" : "run"} tea: No such file or directory (os error 2)`);
+    if (has instanceof Error) throw has;
     if (typeof has === "string") return { code: 1, stdout: "", stderr: has };
     if (args[0] === "logins") return ok(JSON.stringify(has));
     assert.equal(args[0], "api");
@@ -170,6 +171,22 @@ test("of two servers in folders of one host, the one in the remote's address is 
   }
   server({ remotes: { origin: "https://git.example.com/me/a.git" }, logins });
   assert.equal((await repoOf("/a", null, yes)).forge, "GitHub", "in neither folder");
+});
+
+test("gh is asked when there is no tea or no login, not when the logins couldn't be listed", async () => {
+  const other = [login("other", "https://forge.example.org")], late = new Error("`herdr.exec`: tea took longer than 20 s and was stopped");
+  for (const [on, logins, far, forge] of [
+    [null, null, null, "GitHub"], [null, "yaml: line 3", null, "Forgejo"], [null, late, null, "Forgejo"],
+    ["far", null, null, "GitHub"], ["far", other, null, "GitHub"], ["far", null, other, "GitHub"],
+    ["far", other, "yaml: line 3", "Forgejo"], ["far", other, late, "Forgejo"], ["far", late, null, "Forgejo"], ["far", late, other, "Forgejo"],
+  ]) {
+    const s = server({ logins, away: { far } }), found = await repoOf("/a", on, yes), how = `${on}: ${logins}, ${far}`;
+    assert.deepEqual([found.forge, s.ran.includes("gh repo")], [forge, forge === "GitHub"], how);
+    if (forge === "Forgejo") {
+      assert.match(found.error, /Couldn't list the logins of tea.*(yaml: line 3|took longer)/, how);
+      assert.deepEqual([found.repo, isDenied(found.error)], [null, false], how);
+    }
+  }
 });
 
 // A version of the mod without Forgejo gives `gh` the third part from the end of a saved name as the host.
