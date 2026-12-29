@@ -100,7 +100,7 @@ test("a repository is Forgejo's when its main remote is on a server that tea is 
   const port = login("work", "http://git.example.com:3000/forge", { ssh_host: "ssh.example.com" });
   for (const url of ["http://git.example.com:3000/forge/me/a.git", "git@ssh.example.com:me/a.git"]) {
     server({ remotes: { origin: url }, logins: [port] });
-    assert.equal((await repoOf("/a", null, yes)).repo, "forgejo:git.example.com:3000%2Fforge/me/a", url);
+    assert.equal((await repoOf("/a", null, yes)).repo, "forgejo:http:%2F%2Fgit.example.com:3000%2Fforge/me/a", url);
   }
   // `gh` would take a repository with any remote on GitHub, also a mirror.
   server({ remotes: { github: "https://github.com/me/mirror", origin: "https://git.example.com/me/a" } });
@@ -174,6 +174,26 @@ test("of two servers in folders of one host, the one in the remote's address is 
   assert.equal((await repoOf("/a", null, yes)).forge, "GitHub", "in neither folder");
 });
 
+test("no token goes unencrypted to a server whose remote is https, also one known from before", async () => {
+  const plain = login("plain", "http://git.example.com", { default: "true" }), safe = login("safe", "https://git.example.com");
+  for (const [url, logins, used] of [
+    ["https://git.example.com/me/a", [plain], []], ["https://git.example.com/me/a", [plain, safe], ["safe"]],
+    ["http://git.example.com/me/a", [plain], ["plain"]], ["http://git.example.com/me/a", [safe], ["safe"]],
+    ["git@git.example.com:me/a", [plain], ["plain"]],   // SSH doesn't say: the login the server has
+  ]) {
+    const s = server({ remotes: { origin: url }, logins }), { repo, forge } = await repoOf("/a", null, yes);
+    assert.deepEqual([forge, [...s.used]], [used.length ? "Forgejo" : "GitHub", used], `${url} ${logins.length}`);
+    if (!repo?.startsWith("forgejo:")) continue;
+    // Its name alone finds the same login. No login is kept yet for a machine that wasn't asked before.
+    const again = server({ logins });
+    await fetchIssues(repo, "/a", `new ${url} ${logins.length}`);
+    assert.deepEqual([...again.used], used, `${url} ${logins.length}`);
+  }
+  const s = server({ logins: [plain], away: { other: [] } });
+  await assert.rejects(fetchIssues(REPO, "/a", "other"), /tea has no login for git\.example\.com/);
+  assert.equal(s.used.size, 0);
+});
+
 test("gh is asked when there is no tea or no login, not when the logins couldn't be listed", async () => {
   const other = [login("other", "https://forge.example.org")], late = new Error("`herdr.exec`: tea took longer than 20 s and was stopped");
   for (const [on, logins, far, forge] of [
@@ -192,8 +212,8 @@ test("gh is asked when there is no tea or no login, not when the logins couldn't
 
 // A version of the mod without Forgejo gives `gh` the third part from the end of a saved name as the host.
 test("the host in a saved name is one that gh refuses, also for a server in a folder", async () => {
-  for (const address of ["git.example.com", "git.example.com:3000", "git.example.com/forge", "git.example.com:3000/code/forge"]) {
-    server({ remotes: { origin: `https://${address}/me/a.git` }, logins: [login("work", `https://${address}`)] });
+  for (const address of ["git.example.com", "git.example.com:3000", "git.example.com/forge", "git.example.com:3000/code/forge"]) for (const scheme of ["https", "http"]) {
+    server({ remotes: { origin: `${scheme}://${address}/me/a.git` }, logins: [login("work", `${scheme}://${address}`)] });
     const { repo } = await repoOf("/a", null, yes);
     assert.match(repo.split("/").at(-3), /^forgejo:/, address);
     assert.equal(repoName(repo), `${address}/me/a`, "shown as people write it");

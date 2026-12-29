@@ -17,24 +17,28 @@ const MOVED = "Nothing was changed: the repository has another name now. Refresh
 // Names are kept in the store. A version of this mod without Forgejo gives `gh` the third part from the end as
 // the host: `gh` refuses one with MARK, but would ask a host named as the folder. So its slashes are `%2F`.
 const SLASH = "%2F";
+const PLAIN = "http://";   // starts the name of a server that is asked without encryption
 const nameOf = (server, path) => `${MARK}${server.replaceAll("/", SLASH)}/${path}`;
 export const is = repo => Boolean(repo?.startsWith(MARK));
-export const repoName = repo => repo.slice(MARK.length).replaceAll(SLASH, "/");
+const addressOf = repo => repo.slice(MARK.length).replaceAll(SLASH, "/");
+const secure = server => server.replace(PLAIN, "");
+export const repoName = repo => secure(addressOf(repo));
 
-// A web address without its protocol, login and usual port. A login's is its server's name in this mod, with
-// the folder it is in, if any: one host can have several servers.
+// A web address without its login and usual port, and without "https://". A login's is its server's name in
+// this mod, with the folder it is in, if any: one host can have several servers.
 function web(address) {
-  const [, host, folder] = /^https?:\/\/(?:[^@/]*@)?([^/]+)(.*?)\/*$/i.exec(address) ?? [];
-  return host ? host.toLowerCase().replace(/:(?:80|443)$/, "") + folder : null;
+  const [, s, host, folder] = /^http(s?):\/\/(?:[^@/]*@)?([^/]+)(.*?)\/*$/i.exec(address) ?? [];
+  if (!host) return null;
+  return (s ? "" : PLAIN) + host.toLowerCase().replace(s ? /:443$/ : /:80$/, "") + folder;
 }
-const hostOf = server => server?.replace(/[:/].*$/, "").toLowerCase();
+const hostOf = server => server && secure(server).replace(/[:/].*$/, "").toLowerCase();
 
 // Where a remote's address points: { server, host, path: "owner/name" }, or null for one that is not on a
 // server. An address for SSH says only the host: `server` is null.
 function place(address) {
   const at = web(address);
   if (at) {
-    const [, server, path] = /^(.+)\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(at) ?? [];
+    const [, server, path] = /^((?:http:\/\/)?[^/]+(?:\/.+)?)\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(at) ?? [];
     return path ? { server, host: hostOf(server), path } : null;
   }
   const ssh = /^(?:ssh|git):\/\/(?:[^@/]*@)?([\w.-]+)(?::\d+)?(\/.+)$/i.exec(address) ?? /^(?:[^@/:]+@)?([\w.-]{2,}):(?!\/\/)(.+)$/.exec(address);
@@ -134,7 +138,8 @@ export async function repoOf(root, on, go) {
   const main = all.find(m => m.name === "origin") ?? (all.some(m => m.host === "github.com") ? null : all[0]);
   if (!main?.path || main.host === "github.com") return elsewhere;
   if (!go()) return null;
-  const of = (login, at) => at.server ? web(login.url) === at.server : [hostOf(login.ssh_host), hostOf(web(login.url))].includes(at.host);
+  // A remote with "https://" isn't on the server of a login with "http://": its token would go unencrypted.
+  const of = (login, at) => at.server ? [at.server, secure(at.server)].includes(web(login.url)) : [hostOf(login.ssh_host), hostOf(web(login.url))].includes(at.host);
   const found = await loginFor(l => of(l, main), root, on, go);
   if (!found) return null;
   const { login } = found;
@@ -160,7 +165,7 @@ export async function repoOf(root, on, go) {
 // and the login used. Null once `go()` says no, which only a read asks. `issues` is for the read of the issues,
 // which goes by the login found last.
 async function connect(repo, root, on, go = () => true, issues = false) {
-  const [, at, owner, name] = /^(.+)\/([^/]+)\/([^/]+)$/.exec(repoName(repo));
+  const [, at, owner, name] = /^(.+)\/([^/]+)\/([^/]+)$/.exec(addressOf(repo));
   const fits = l => web(l.url) === at, key = keyOf(repo, on), last = (issues ? null : readers.get(key)) ?? latest.get(key);
   const found = last ? await loginAt(l => fits(l) && l.name === last.name, on && !last.on ? undefined : root, last.on) : await loginFor(fits, root, on, go);
   if (!found || !go()) return null;
