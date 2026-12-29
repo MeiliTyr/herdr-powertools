@@ -21,7 +21,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, TextareaState } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, layoutOptions, shared, nextCommand, openOverlay, run, checking, keys, knownAgents, notify } from "herdr";
-import { repoOf, listLabels, addLabel, addListed, removeLabel, forgeName, repoName, keepLogin } from "./forge.js";
+import { repoOf, listLabels, addLabel, addListed, removeLabel, forgeName, repoName, keepLogin, loginOf } from "./forge.js";
 import { fetchIssues, isDenied, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, createLabel, addPriority, tidyBody, branchFor, startArgs, START_TEXT,
   inProgress, PULL_WORDS, UNIX, COPY_TEXT, CUT_UNREAD } from "./data.js";
@@ -830,14 +830,15 @@ export default class Issues extends View {
 
   newLabel(i, name, cx) {
     this.write(i.number, "labels", cx, async (repo, root, on, cx) => {
+      const login = loginOf(repo, on);
       // The list may be stale: a label someone made meanwhile is just added (and the list read again).
       let made;
-      try { made = await createLabel(repo, { name }, root, on); }
+      try { made = await createLabel(repo, { name }, root, on, login); }
       catch (e) { if (!/already_exists/.test(`${e?.answer} ${e?.message}`)) throw e; made = { name, color: "#ededed" }; this.labelsAgain(repo, on, cx); }
       const known = this.repoLabels.get(source(repo, on));
       if (Array.isArray(known) && !known.some(l => l.name.toLowerCase() === name.toLowerCase())) known.push(made);
       // A priority takes the place of the issue's other one.
-      const now = await (isPriority(name) ? addPriority : addLabel)(repo, i.number, name, root, on);
+      const now = await (isPriority(name) ? addPriority : addLabel)(repo, i.number, name, root, on, login);
       return { made, now };
     }, ({ made, now }, repo, on) => {
       this.patch(repo, on, i.number, x => {

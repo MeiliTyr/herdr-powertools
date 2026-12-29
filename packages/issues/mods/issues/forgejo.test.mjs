@@ -518,24 +518,26 @@ test("after a label is removed the card shows what the server has, also a label 
   }
 });
 
-test("changes go out with the login whose issues are on screen, also when reads overtake each other", async () => {
+// A panel with the issues that this computer's login ("mine") read, on a machine that has a login of its own
+// ("theirs") since. Each read of the issues waits in `held`. `wrote()` makes a change and says which logins wrote,
+// and `change()` does so with a priority.
+async function start(machine, names = ["P0", "P1", "P2"]) {
   const [mine, theirs] = ["mine", "theirs"].map(name => [login(name, "https://git.example.com")]);
-  // A panel with the issues that this computer's login read, on a machine that has a login of its own since.
-  // Each read of the issues waits in `held`. `change()` sets a priority and says which logins wrote.
-  const start = async machine => {
-    const P = ["P0", "P1", "P2"].map((name, k) => label(k + 1, name)), away = {}, held = [], by = new Set();
-    const { panel: it, cx } = await panel({ labels: P, logins: mine, away, issues: [issue(7, { labels: [P[0]] })] }), run = app.exec;
-    const refresh = async () => { it.refresh(cx, true); await settle(); };
-    app.machine = machine; await refresh();
-    away[machine] = theirs;
-    app.exec = async (cmd, args, o) => {
-      if (args.includes("-X")) by.add(args[args.indexOf("--login") + 1]);
-      if (args.at(-1).includes("/issues?")) await new Promise((go, fail) => held.push({ go, fail }));
-      return run(cmd, args, o);
-    };
-    const change = async priority => { by.clear(); it.setPriority(it.issues[0], priority, cx); await settle(); return [...by]; };
-    return { it, held, refresh, change };
+  const labels = names.map((name, k) => label(k + 1, name)), away = {}, held = [], by = new Set();
+  const { panel: it, cx } = await panel({ labels, logins: mine, away, issues: [issue(7, { labels: [labels[0]] })] }), run = app.exec;
+  const refresh = async () => { it.refresh(cx, true); await settle(); };
+  app.machine = machine; await refresh();
+  away[machine] = theirs;
+  app.exec = async (cmd, args, o) => {
+    if (args.includes("-X")) by.add(args[args.indexOf("--login") + 1]);
+    if (args.at(-1).includes("/issues?")) await new Promise((go, fail) => held.push({ go, fail }));
+    return run(cmd, args, o);
   };
+  const wrote = async act => { by.clear(); act(it, cx); do await settle(); while (it.saving.size); return [...by]; };
+  return { it, held, refresh, wrote, change: priority => wrote(() => it.setPriority(it.issues[0], priority, cx)) };
+}
+
+test("changes go out with the login whose issues are on screen, also when reads overtake each other", async () => {
   // The first read of the new login is shown, since the one after it failed.
   let { it, held, refresh, change } = await start("first");
   await refresh(); await refresh();
@@ -551,6 +553,32 @@ test("changes go out with the login whose issues are on screen, also when reads 
   assert.deepEqual(await change(2), ["mine"], "the read that was thrown away");
   held.at(-1).go(); await settle();
   assert.deepEqual(await change(0), ["theirs"]);
+});
+
+test("a change goes out with one login, also when a refresh brings another between two of its requests", async () => {
+  const save = (it, cx) => { it.startEditing(it.issues[0], cx); it.drafts.get(7).title.set_value("New"); it.save(7, cx); };
+  const toggleBug = (it, cx) => it.toggleLabel(it.issues[0], { name: "bug", color: "#aaaaaa" }, cx);
+  const found = {}, want = {};
+  for (const [how, act, names] of [
+    ["a title", save, ["bug"]],
+    ["a priority", (it, cx) => it.setPriority(it.issues[0], 1, cx), ["P0", "P1", "bug"]],
+    ["a priority without a label yet", (it, cx) => it.setPriority(it.issues[0], 1, cx, true), ["bug"]],
+    ["a new label", (it, cx) => it.newLabel(it.issues[0], "new", cx), ["bug"]],
+    ["a new priority label", (it, cx) => it.newLabel(it.issues[0], "P3", cx), ["P0", "bug"]],
+  ]) {
+    const { it, held, refresh, wrote } = await start(how, names), run = app.exec;
+    await refresh();
+    // The refresh ends once the change's first request is answered.
+    let ended = false;
+    app.exec = async (cmd, args, o) => {
+      const r = await run(cmd, args, o);
+      if (args[0] === "api" && !ended) { ended = true; held[0].go(); await settle(); }
+      return r;
+    };
+    found[how] = { during: await wrote(act), failed: it.failed.get(7), after: await wrote(toggleBug) };
+    want[how] = { during: ["mine"], failed: undefined, after: ["theirs"] };
+  }
+  assert.deepEqual(found, want);
 });
 
 test("the issues kept over a restart are changed with the login that read them", async () => {

@@ -7,7 +7,7 @@
 // sub-issues come first, and labels are read by the spellings repositories commonly use
 // (priorityOf, typeOf, areaOf, isBlockedLabel below).
 
-import { readIssues, readIssue, writeIssue, labelsOf, listLabels, addLabel, removeLabel, createLabel as makeLabel, forgeName, repoName } from "./forge.js";
+import { readIssues, readIssue, writeIssue, labelsOf, listLabels, addLabel, removeLabel, createLabel as makeLabel, forgeName, repoName, loginOf } from "./forge.js";
 
 // Does the error of `gh` or `tea` say that its login can't see the repository (any more), or that it has
 // none? Not when the server is out of reach or the rate limit is used up: that passes, and says nothing
@@ -120,24 +120,24 @@ export function priorityLevels(labels) {
 // Colors a new label gets, picked by its name so the same name always gets the same one.
 const NEW_COLORS = ["0e8a16", "1d76db", "5319e7", "b60205", "d93f0b", "fbca04", "006b75", "c5def5", "bfd4f2", "e99695"];
 
-export async function createLabel(repo, { name, color, description = "" }, root, on) {
+export async function createLabel(repo, { name, color, description = "" }, root, on, login) {
   color ??= NEW_COLORS[[...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % NEW_COLORS.length];
-  return makeLabel(repo, { name, color, description }, root, on);
+  return makeLabel(repo, { name, color, description }, root, on, login);
 }
 
 // Leave an issue that has the labels `now` with one priority label, `name`, or with none (null).
 // GitHub takes names that differ only in case for the same label. The answer is the issue's labels
 // after the last change where forge.js says them, as for Forgejo, else undefined.
-async function onlyPriority(repo, number, name, now, root, on) {
+async function onlyPriority(repo, number, name, now, root, on, login) {
   const same = x => x.toLowerCase() === name?.toLowerCase();
-  let labels = name !== null && !now.some(same) ? await addLabel(repo, number, name, root, on) : undefined;
-  for (const other of now.filter(x => isPriority(x) && !same(x))) labels = await removeLabel(repo, number, other, root, on);
+  let labels = name !== null && !now.some(same) ? await addLabel(repo, number, name, root, on, login) : undefined;
+  for (const other of now.filter(x => isPriority(x) && !same(x))) labels = await removeLabel(repo, number, other, root, on, login);
   return labels;
 }
 
 // Give an issue a priority label the repository has, as its only one. It answers as onlyPriority() does.
-export async function addPriority(repo, number, name, root, on) {
-  return onlyPriority(repo, number, name, await labelsOf(repo, number, root, on), root, on);
+export async function addPriority(repo, number, name, root, on, login = loginOf(repo, on)) {
+  return onlyPriority(repo, number, name, await labelsOf(repo, number, root, on, login), root, on, login);
 }
 
 // Make `priority` (0-3, or null for none) the issue's only priority label, and return that
@@ -147,18 +147,18 @@ export async function addPriority(repo, number, name, root, on) {
 // without it nothing is written and the answer is { missing: the label's name }. The issue's labels
 // are read again first, so a label someone added since the panel last read it is kept.
 export async function setPriority(repo, number, priority, create, root, on) {
-  const now = await labelsOf(repo, number, root, on);
+  const login = loginOf(repo, on), now = await labelsOf(repo, number, root, on, login);
   let want = null;
   if (priority !== null) {
-    const all = await listLabels(repo, root, on);
+    const all = await listLabels(repo, root, on, () => true, login);
     want = priorityLabel(priority, all);
     if (!want && all.some(l => isPriority(l.name))) {
       throw new Error(`This repository has no label for P${priority}. Make one (for example “priority:P${priority}”) with Edit labels, then set it again.`);
     }
     if (!want && !create) return { missing: PRIORITY_LABELS[priority].name };
-    want ??= await createLabel(repo, PRIORITY_LABELS[priority], root, on);
+    want ??= await createLabel(repo, PRIORITY_LABELS[priority], root, on, login);
   }
-  const labels = await onlyPriority(repo, number, want?.name ?? null, now, root, on);
+  const labels = await onlyPriority(repo, number, want?.name ?? null, now, root, on, login);
   const label = want && { name: want.name, color: want.color };
   return labels ? { ...label, labels } : label;
 }
@@ -172,11 +172,11 @@ export const tidyBody = body => (body ?? "").replace(/\r\n/g, "\n").replace(/^(?
 // and nothing is written. There is no conditional write for issues, so a save made elsewhere
 // between this read and the write is still overwritten: the check narrows that moment, it can't close it.
 export async function editIssue(repo, number, change, base, root, on) {
-  const now = await readIssue(repo, number, root, on);
+  const login = loginOf(repo, on), now = await readIssue(repo, number, root, on, login);
   if (now.title.trim() !== base.title.trim() || tidyBody(now.body) !== tidyBody(base.body)) {
     throw new Error(`This issue was changed on ${forgeName(repo)} after you started editing. Copy your text, cancel, refresh, and edit again.`);
   }
-  await writeIssue(repo, number, change, root, on);
+  await writeIssue(repo, number, change, root, on, login);
 }
 
 // Who GitHub says belongs to a repository (an issue's `authorAssociation`). Anyone else is an

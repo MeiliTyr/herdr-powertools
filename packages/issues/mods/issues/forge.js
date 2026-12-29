@@ -23,6 +23,8 @@ export async function repoOf(root, on, go) {
 
 // Change a Forgejo repository's issues with this login from now on: the one that read those the panel shows.
 export const keepLogin = forgejo.keepLogin;
+// The one that a change begun now goes out with, for each of its steps below. Undefined for GitHub: `gh` has its own.
+export const loginOf = forgejo.loginOf;
 
 export const readIssues = (repo, ...rest) => forgeOf(repo).readIssues(repo, ...rest);
 export const readIssue = (repo, ...rest) => forgeOf(repo).readIssue(repo, ...rest);

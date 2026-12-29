@@ -82,6 +82,9 @@ async function loginFor(fits, root, on, go = () => true) {
 const readers = new Map(), latest = new Map();
 const keyOf = (repo, on) => `${on ?? ""} ${repo}`;
 export function keepLogin(repo, on, login) { readers.set(keyOf(repo, on), login); }
+// The login that a change goes out with, or undefined to look for one. A change of several requests asks for it
+// once and gives it to each, since a read of the issues that ends in between can bring another login.
+export const loginOf = (repo, on) => readers.get(keyOf(repo, on)) ?? latest.get(keyOf(repo, on));
 function noteLogin(key, { login, on }) {
   const one = { name: login.name, on };
   latest.set(key, one);
@@ -161,17 +164,16 @@ export async function repoOf(root, on, go) {
   } catch (e) { return { repo: null, error: e.message }; }
 }
 
-// The server of a repository as repoOf() writes it, with what the repository's addresses start with
-// and the login used. Null once `go()` says no, which only a read asks. `issues` is for the read of the issues,
-// which goes by the login found last.
-async function connect(repo, root, on, go = () => true, issues = false) {
+// The server of a repository as repoOf() writes it, with what the repository's addresses start with and the
+// login used: `last`, or the one found now without it. Null once `go()` says no, which only a read asks.
+async function connect(repo, root, on, last, go = () => true) {
   const [, at, owner, name] = /^(.+)\/([^/]+)\/([^/]+)$/.exec(addressOf(repo));
-  const fits = l => web(l.url) === at, key = keyOf(repo, on), last = (issues ? null : readers.get(key)) ?? latest.get(key);
+  const fits = l => web(l.url) === at;
   const found = last ? await loginAt(l => fits(l) && l.name === last.name, on && !last.on ? undefined : root, last.on) : await loginFor(fits, root, on, go);
   if (!found || !go()) return null;
   // The second text says that there is no access, and the panel then drops the issues it has (isDenied()).
   if (!found.login) throw new Error(found.error ? `Couldn't list the logins of tea for ${at}: ${found.error}` : `tea has no login for ${at}. Add one with \`tea login add\`, then refresh.`);
-  const used = last ?? noteLogin(key, found);
+  const used = last ?? noteLogin(keyOf(repo, on), found);
   return { ...server(found), owner, base: `repos/${owner}/${name}`, login: used };
 }
 
@@ -180,7 +182,7 @@ async function connect(repo, root, on, go = () => true, issues = false) {
 // that read them, for keepLogin() once they are shown. `go()` is asked before each round of requests: once it
 // says no, nothing more is run and the answer is null.
 export async function readIssues(repo, root, on, go) {
-  const at = await connect(repo, root, on, go, true);
+  const at = await connect(repo, root, on, latest.get(keyOf(repo, on)), go);
   if (!at) return null;
   const page = n => at.ask(`${at.base}/issues?type=issues&state=open&sort=recentupdate&limit=${PAGE}&page=${n}`);
   const [{ body: here }, first, labels, { body: people }] = await Promise.all([at.ask(at.base), page(1), labelsAt(at, go), at.ask(`${at.base}/assignees`)]);
@@ -223,14 +225,14 @@ async function labelsAt(at, go = () => true) {
   return [...found.values()];
 }
 
-export async function listLabels(repo, root, on, go) {
-  const at = await connect(repo, root, on, go);
+export async function listLabels(repo, root, on, go, login = loginOf(repo, on)) {
+  const at = await connect(repo, root, on, login, go);
   return at && labelsAt(at, go);
 }
 
 // `color` is `rrggbb`. Forgejo would make a second label of a name it has, so the list is read first.
-export async function createLabel(repo, { name, color, description }, root, on) {
-  const at = await connect(repo, root, on);
+export async function createLabel(repo, { name, color, description }, root, on, login = loginOf(repo, on)) {
+  const at = await connect(repo, root, on, login);
   const there = (await labelsAt(at)).find(l => l.name === name);
   if (there) return there;
   await at.write("POST", `${at.base}/labels`, 201, { name, color: `#${color}`, description });
@@ -239,8 +241,8 @@ export async function createLabel(repo, { name, color, description }, root, on) 
 
 // Labels are added by their number: older servers don't take a name. The answer is the issue's labels
 // ([{ name, color }]), since an exclusive one replaces another.
-export async function addLabel(repo, number, name, root, on) {
-  const at = await connect(repo, root, on), all = await labelsAt(at);
+export async function addLabel(repo, number, name, root, on, login = loginOf(repo, on)) {
+  const at = await connect(repo, root, on, login), all = await labelsAt(at);
   const label = all.find(l => l.name === name) ?? all.find(l => l.name.toLowerCase() === name.toLowerCase());
   if (!label) throw new Error(`The label “${name}” is no longer in this repository.`);
   const now = await at.write("POST", `${at.base}/issues/${number}/labels`, 200, { labels: [label.id] });
@@ -256,8 +258,8 @@ const shownLabels = labels => labels.map(l => ({ name: l.name, color: `#${l.colo
 // is that it was done. So the name is sent first when the issue has such a label, and the labels are read after
 // each removal. When the name is another label's number too, either one could take off the wrong label, and
 // nothing is sent. The answer is addLabel()'s.
-export async function removeLabel(repo, number, name, root, on) {
-  const at = await connect(repo, root, on), read = async () => (await at.ask(`${at.base}/issues/${number}/labels`)).body;
+export async function removeLabel(repo, number, name, root, on, login = loginOf(repo, on)) {
+  const at = await connect(repo, root, on, login), read = async () => (await at.ask(`${at.base}/issues/${number}/labels`)).body;
   const remove = by => at.write("DELETE", `${at.base}/issues/${number}/labels/${encodeURIComponent(by)}`, 204).catch(e => { if (e.status !== 422) throw e; });
   const before = await read(), ids = before.filter(l => l.name === name).map(l => l.id), others = before.filter(l => l.name !== name);
   const isName = id => others.some(l => l.name === String(id));
@@ -278,19 +280,19 @@ export async function removeLabel(repo, number, name, root, on) {
 }
 
 // The names of an issue's labels.
-export async function labelsOf(repo, number, root, on) {
-  const at = await connect(repo, root, on);
+export async function labelsOf(repo, number, root, on, login = loginOf(repo, on)) {
+  const at = await connect(repo, root, on, login);
   return (await at.ask(`${at.base}/issues/${number}/labels`)).body.map(l => l.name);
 }
 
 // An issue's { title, body }.
-export async function readIssue(repo, number, root, on) {
-  const at = await connect(repo, root, on), { body: { title, body } } = await at.ask(`${at.base}/issues/${number}`);
+export async function readIssue(repo, number, root, on, login = loginOf(repo, on)) {
+  const at = await connect(repo, root, on, login), { body: { title, body } } = await at.ask(`${at.base}/issues/${number}`);
   return { title, body };
 }
 
 // Write the fields that `change` has: a title, a body or both.
-export async function writeIssue(repo, number, change, root, on) {
-  const at = await connect(repo, root, on), fields = Object.fromEntries(["title", "body"].filter(k => k in change).map(k => [k, change[k]]));
+export async function writeIssue(repo, number, change, root, on, login = loginOf(repo, on)) {
+  const at = await connect(repo, root, on, login), fields = Object.fromEntries(["title", "body"].filter(k => k in change).map(k => [k, change[k]]));
   if (Object.keys(fields).length) await at.write("PATCH", `${at.base}/issues/${number}`, 201, fields);
 }
