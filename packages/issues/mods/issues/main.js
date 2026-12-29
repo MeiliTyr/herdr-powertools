@@ -353,7 +353,7 @@ export default class Issues extends View {
         // Kept even if the panel has moved on meanwhile, but not over what a later read brought.
         const from = source(repo, on);
         if (turn <= (this.newest.get(from) ?? 0)) return;
-        this.newest.set(from, turn); this.keep(from, issues, fetched, ranked, total);
+        this.newest.set(from, turn); this.keep(from, issues, fetched, ranked, total); read.keepLogin?.();
         // Shown whenever its repository is, also when the panel went to another one and came back meanwhile.
         if (source(this.repo, this.on) !== from) return;
         this.issues = issues; this.total = total; this.fetched = fetched; this.ranked = ranked;

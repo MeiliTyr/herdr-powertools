@@ -18,13 +18,14 @@ export function isDenied(error) {
 
 // The open issues (the last changed, at most 500), how many there are in all (`total`), and whether
 // the repository has priority labels (`ranked`): among its first 100, also the ones no open issue
-// carries, or on an open issue. `go()` is asked before each page after the first: once it says no,
-// nothing more is run and the answer is null.
+// carries, or on an open issue. With Forgejo there is keepLogin() too, to call when these issues are the
+// ones shown: changes then go out with the login that read them. `go()` is asked before each page after
+// the first: once it says no, nothing more is run and the answer is null.
 export async function fetchIssues(repo, root, on, go = () => true) {
   const read = await readIssues(repo, root, on, go);
   if (!read) return null;
   const issues = read.nodes.map(n => normalize(n, read.own));
-  return { issues, total: read.total, ranked: read.labels.some(isPriority) || issues.some(i => i.priority !== null) };
+  return { issues, total: read.total, ranked: read.labels.some(isPriority) || issues.some(i => i.priority !== null), keepLogin: read.keepLogin };
 }
 
 // ---- What labels say, by common conventions ----

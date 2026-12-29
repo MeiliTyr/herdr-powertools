@@ -156,8 +156,8 @@ export async function repoOf(root, on, go) {
 }
 
 // The server of a repository as repoOf() writes it, with what the repository's addresses start with.
-// Null once `go()` says no, which only a read asks. `issues` is for the read of the issues, which calls
-// keepLogin() at its end: unless another login was found meanwhile, changes are made with this one from then on.
+// Null once `go()` says no, which only a read asks. `issues` is for the read of the issues: it goes by the login
+// found last, and keepLogin() has changes made with that one from then on.
 async function connect(repo, root, on, go = () => true, issues = false) {
   const [, at, owner, name] = /^(.+)\/([^/]+)\/([^/]+)$/.exec(repoName(repo));
   const fits = l => web(l.url) === at, key = keyOf(repo, on), last = (issues ? null : readers.get(key)) ?? latest.get(key);
@@ -166,13 +166,13 @@ async function connect(repo, root, on, go = () => true, issues = false) {
   // The second text says that there is no access, and the panel then drops the issues it has (isDenied()).
   if (!found.login) throw new Error(found.error ? `Couldn't list the logins of tea for ${at}: ${found.error}` : `tea has no login for ${at}. Add one with \`tea login add\`, then refresh.`);
   const used = last ?? noteLogin(key, found);
-  const keepLogin = () => { if (latest.get(key) === used) readers.set(key, used); };
-  return { ...server(found), owner, base: `repos/${owner}/${name}`, keepLogin };
+  return { ...server(found), owner, base: `repos/${owner}/${name}`, keepLogin() { readers.set(key, used); } };
 }
 
 // The open issues as GitHub would answer them (the last changed, at most 500), how many there are in all
-// (`total`), the repository's name as the server has it now (`own`) and the names of its labels.
-// `go()` is asked before each round of requests: once it says no, nothing more is run and the answer is null.
+// (`total`), the repository's name as the server has it now (`own`) and the names of its labels. Whoever shows
+// them calls keepLogin(). `go()` is asked before each round of requests: once it says no, nothing more is run
+// and the answer is null.
 export async function readIssues(repo, root, on, go) {
   const at = await connect(repo, root, on, go, true);
   if (!at) return null;
@@ -184,8 +184,7 @@ export async function readIssues(repo, root, on, go) {
   // An issue changed between two pages moves to the first: it can come twice.
   const issues = new Map([first, ...rest].flatMap(p => p.body).map(i => [i.number, i]));
   const inside = new Set(people.map(p => p.login)), since = Date.parse(here.created_at);
-  at.keepLogin();
-  return { nodes: [...issues.values()].slice(0, MOST).map(i => asGitHub(i, inside, since)), total, own: here.full_name, labels: labels.map(l => l.name) };
+  return { nodes: [...issues.values()].slice(0, MOST).map(i => asGitHub(i, inside, since)), total, own: here.full_name, labels: labels.map(l => l.name), keepLogin: at.keepLogin };
 }
 
 // An issue as hub.js reads one. What it waits on and the pull requests that close it are not read: a server

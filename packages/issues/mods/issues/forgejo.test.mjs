@@ -248,7 +248,7 @@ test("an issue is changed with the login that read it, until another one has rea
   ]) {
     const away = { ...first }, s = server({ logins: mine, away, issues: [issue(7)] });
     await repoOf("/a", "far", yes);
-    await fetchIssues(REPO, "/a", "far");
+    (await fetchIssues(REPO, "/a", "far")).keepLogin();
     delete away.far; Object.assign(away, then);
     assert.deepEqual(await save(s), same);
     // Looked up again, but the issues on screen are still those of the first login.
@@ -258,7 +258,9 @@ test("an issue is changed with the login that read it, until another one has rea
     await assert.rejects(fetchIssues(REPO, "/a", "far"), /timeout/);
     s.down = null;
     assert.deepEqual(await save(s), same, "a read that failed");
-    await fetchIssues(REPO, "/a", "far");
+    const read = await fetchIssues(REPO, "/a", "far");
+    assert.deepEqual(await save(s), same, "a read that isn't shown");
+    read.keepLogin();
     assert.deepEqual(await save(s), next);
   }
   // Looking up another repository of the server doesn't change it: that one is read with this computer's login.
@@ -493,6 +495,41 @@ test("after a label is removed the card shows what the server has, also a label 
     await settle();
     assert.deepEqual([names(s.issues[0]), it.issues[0].names], [left, left], how);
   }
+});
+
+test("changes go out with the login whose issues are on screen, also when reads overtake each other", async () => {
+  const [mine, theirs] = ["mine", "theirs"].map(name => [login(name, "https://git.example.com")]);
+  // A panel with the issues that this computer's login read, on a machine that has a login of its own since.
+  // Each read of the issues waits in `held`. `change()` sets a priority and says which logins wrote.
+  const start = async machine => {
+    const P = ["P0", "P1", "P2"].map((name, k) => label(k + 1, name)), away = {}, held = [], by = new Set();
+    const { panel: it, cx } = await panel({ labels: P, logins: mine, away, issues: [issue(7, { labels: [P[0]] })] }), run = app.exec;
+    const refresh = async () => { it.refresh(cx, true); await settle(); };
+    app.machine = machine; await refresh();
+    away[machine] = theirs;
+    app.exec = async (cmd, args, o) => {
+      if (args.includes("-X")) by.add(args[args.indexOf("--login") + 1]);
+      if (args.at(-1).includes("/issues?")) await new Promise((go, fail) => held.push({ go, fail }));
+      return run(cmd, args, o);
+    };
+    const change = async priority => { by.clear(); it.setPriority(it.issues[0], priority, cx); await settle(); return [...by]; };
+    return { it, held, refresh, change };
+  };
+  // The first read of the new login is shown, since the one after it failed.
+  let { it, held, refresh, change } = await start("first");
+  await refresh(); await refresh();
+  held[1].fail(new Error("timed out")); await settle();
+  held[0].go(); await settle();
+  assert.match(it.error, /timed out/);
+  assert.deepEqual(await change(1), ["theirs"]);
+  // A read begun before a change isn't shown, and the one after it is.
+  ({ held, refresh, change } = await start("second"));
+  await refresh();
+  assert.deepEqual(await change(1), ["mine"]);
+  held[0].go(); await settle();
+  assert.deepEqual(await change(2), ["mine"], "the read that was thrown away");
+  held.at(-1).go(); await settle();
+  assert.deepEqual(await change(0), ["theirs"]);
 });
 
 test("a card's labels stop being read once the panel is hidden, and are read when it shows", async () => {
